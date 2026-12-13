@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🎙️ HarmoChrono
+<img src="media-kit/web/mark.svg" width="78" height="78" alt="">
+
+# HarmoChrono
 
 **16 kHz & 48 kHz Real-Time Streaming Voice Isolator — `< 9 ms` on CPU, Zero PyTorch, Pure Opset-17 ONNX**
 
@@ -11,6 +13,10 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](pyproject.toml)
 
 *Drop-in local CPU speech isolation for Voice AI Agents (**Pipecat**, **LiveKit**, **WebRTC**) and browsers — suppressing competing human babble, room reverberation, and street noise without cloud APIs or GPU servers.*
+
+[![Hear HarmoChrono Pro with a crying baby, breathing near the mic and headset noise. Open the 25-second before-and-after video.](media-kit/preview.png)](media-kit/demo.mp4?raw=true)
+
+**[Watch the 25-second demo](media-kit/demo.mp4?raw=true)** · [Eight Hugging Face samples](media-kit/README.md#hugging-face-samples) · [Try your own audio](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
 </div>
 
@@ -126,20 +132,27 @@ clean_frame_480 = iso.step_10ms(frame_480)
 
 ## 🏗️ Architecture Overview
 
-```
-48 kHz Audio (10 ms hop = 480 samples)
-  └─► Causal STFT (N_FFT=2048, HOP=480, Periodic Hann, 1025 complex bins)
-        └─► 46-Band Psychoacoustic Front-End (0..24 kHz non-uniform tokens)
-              └─► 8× HarmoChrono-Pro Blocks (d=384):
-                    ├─ Causal X-SSM8 (8 log-spaced decay poles: 15 ms → 32 s, O(1) state)
-                    ├─ Sparse Pyramid GQA (layers 2/4/6 with 0.64s / 1.60s / 2.56s ring-buffer KV)
-                    ├─ Bi-Directional Frequency HSSD (cross-band harmonic coupling across 46 bands)
-                    └─ SwiGLU FFN
-              └─► Protected Residual Complex Decoder (FP16-protected inside model_int8.onnx)
-                    ├─ Full-rank buckets (0..8 kHz) + 12-mode DCT basis (8..24 kHz)
-                    └─ Bounded Complex Mask + Residual ΔS applied with 2-frame lookahead
-  └─► Exact OLA Causal iSTFT (52.67 ms algorithmic delay, < 1e-7 reconstruction error)
-```
+![HarmoChrono Pro processes a microphone signal in five stages, from a 10 ms hop through frequency bands, temporal blocks and complex correction to 48 kHz audio.](media-kit/architecture.gif)
+
+[Explore the interactive diagram](media-kit/README.md#architecture) · [Streaming guide](docs/STREAMING.md) · [Model implementation](harmochrono/modeling_torch.py)
+
+| Preset | Samples per 10 ms | FFT size | Bands | Blocks | Algorithmic delay |
+|---|---:|---:|---:|---:|---:|
+| Base · 48 kHz | 480 | 2,048 | 46 | 6 | 52.67 ms |
+| Pro · 48 kHz | 480 | 2,048 | 46 | 8 | 52.67 ms |
+| Base · 16 kHz | 160 | 640 | 30 | 6 | 50.00 ms |
+| Pro · 16 kHz | 160 | 640 | 30 | 8 | 50.00 ms |
+
+<details>
+<summary>How a frame moves through Pro at 48 kHz</summary>
+
+1. **Input.** A periodic Hann window covers 2,048 samples and advances by 480. The STFT produces 1,025 complex frequency bins.
+2. **Encoder.** The encoder groups bins into 46 nonuniform bands. Each band contributes a 384-dimensional representation per frame.
+3. **Core.** Eight blocks combine temporal X-SSM, bidirectional frequency mixing (Bi-HSSD) and a SwiGLU feed-forward network. Blocks 3, 5 and 7 use grouped-query attention over 64, 160 and 256 frames respectively, counting from one.
+4. **Decoder.** Narrow bands use full-rank projections. Wider bands use a 12-mode DCT basis. A complex mask and a bounded residual predict the correction with two frames of lookahead.
+5. **Output.** The streaming SDK applies an inverse STFT and overlap-add to the correction, then mixes it with the aligned input. The 1,568 samples of window overlap and 960 samples of lookahead give 2,528 samples of algorithmic delay. Device buffering and compute time are additional.
+
+</details>
 
 ---
 

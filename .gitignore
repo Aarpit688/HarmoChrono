@@ -15,5 +15,6 @@ venv/
 *.safetensors
 *.onnx
 !samples/**/*.wav
+!media-kit/audio/*.flac
 !integrations/web_audioworklet/presets/*.wav
 .DS_Store
