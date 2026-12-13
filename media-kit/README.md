@@ -1,8 +1,8 @@
 # HarmoChrono media kit
 
-[![Play the 25-second HarmoChrono voice isolation demo](preview.png)](demo.mp4?raw=true)
+[![Play the 25-second HarmoChrono voice isolation demo](preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
 
-**[Open the video](demo.mp4?raw=true)** · [Download the cover](preview.png?raw=true) · [Try your own audio in the browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
+**[Open the video](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)** · [Download the cover](preview.png?raw=true) · [Try your own audio in the browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
 Turn on sound. Each scene plays twice, first the original recording and then the same passage through **HarmoChrono Pro INT8 at 48 kHz**. Follow the highlighted waveform to see which version is playing.
 
@@ -22,12 +22,12 @@ The player uses the same eight input WAVs in the same order as the [HarmoChrono 
 |---|---|---|---|---|---|
 | 1 | Door Noise | [WAV](../samples/01_door_room/raw.wav?raw=true) | [FLAC](audio/01_door_room-base.flac?raw=true) | [WAV](../samples/01_door_room/harmochrono_pro_int8.wav?raw=true) | — |
 | 2 | Mic Breathing | [WAV](../samples/02_mic_breathing/raw.wav?raw=true) | [FLAC](audio/02_mic_breathing-base.flac?raw=true) | [WAV](../samples/02_mic_breathing/harmochrono_pro_int8.wav?raw=true) | — |
-| 3 | Baby Crying | [WAV](../samples/03_baby_crying/raw.wav?raw=true) | [FLAC](audio/03_baby_crying-base.flac?raw=true) | [WAV](../samples/03_baby_crying/harmochrono_pro_int8.wav?raw=true) | [Watch](videos/03_baby_crying.mp4?raw=true) |
+| 3 | Baby Crying | [WAV](../samples/03_baby_crying/raw.wav?raw=true) | [FLAC](audio/03_baby_crying-base.flac?raw=true) | [WAV](../samples/03_baby_crying/harmochrono_pro_int8.wav?raw=true) | [Watch](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/videos/03_baby_crying.mp4) |
 | 4 | Dog Barking | [WAV](../samples/04_dog_barking/raw.wav?raw=true) | [FLAC](audio/04_dog_barking-base.flac?raw=true) | [WAV](../samples/04_dog_barking/harmochrono_pro_int8.wav?raw=true) | — |
 | 5 | Headset 48k | [WAV](../samples/05_headset_48k/raw.wav?raw=true) | [FLAC](audio/05_headset_48k-base.flac?raw=true) | [WAV](../samples/05_headset_48k/harmochrono_pro_int8.wav?raw=true) | — |
-| 6 | Speakerphone 48k | [WAV](../samples/06_speakerphone_48k/raw.wav?raw=true) | [FLAC](audio/06_speakerphone_48k-base.flac?raw=true) | [WAV](../samples/06_speakerphone_48k/harmochrono_pro_int8.wav?raw=true) | [Watch](videos/06_speakerphone_48k.mp4?raw=true) |
+| 6 | Speakerphone 48k | [WAV](../samples/06_speakerphone_48k/raw.wav?raw=true) | [FLAC](audio/06_speakerphone_48k-base.flac?raw=true) | [WAV](../samples/06_speakerphone_48k/harmochrono_pro_int8.wav?raw=true) | [Watch](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/videos/06_speakerphone_48k.mp4) |
 | 7 | 3-Talker Babble | [WAV](../samples/07_babble_3talker/raw.wav?raw=true) | [FLAC](audio/07_babble_3talker-base.flac?raw=true) | [WAV](../samples/07_babble_3talker/harmochrono_pro_int8.wav?raw=true) | — |
-| 8 | Extreme Siren | [WAV](../samples/08_extreme_siren_babble/raw.wav?raw=true) | [FLAC](audio/08_extreme_siren_babble-base.flac?raw=true) | [WAV](../samples/08_extreme_siren_babble/harmochrono_pro_int8.wav?raw=true) | [Watch](videos/08_extreme_siren_babble.mp4?raw=true) |
+| 8 | Extreme Siren | [WAV](../samples/08_extreme_siren_babble/raw.wav?raw=true) | [FLAC](audio/08_extreme_siren_babble-base.flac?raw=true) | [WAV](../samples/08_extreme_siren_babble/harmochrono_pro_int8.wav?raw=true) | [Watch](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/videos/08_extreme_siren_babble.mp4) |
 
 ## Interactive player
 

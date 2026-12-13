@@ -14,9 +14,9 @@
 
 *Drop-in local CPU speech isolation for Voice AI Agents (**Pipecat**, **LiveKit**, **WebRTC**) and browsers — suppressing competing human babble, room reverberation, and street noise without cloud APIs or GPU servers.*
 
-[![Hear HarmoChrono Pro with a crying baby, breathing near the mic and headset noise. Open the 25-second before-and-after video.](media-kit/preview.png)](media-kit/demo.mp4?raw=true)
+[![Hear HarmoChrono Pro with a crying baby, breathing near the mic and headset noise. Open the 25-second before-and-after video.](media-kit/preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
 
-**[Watch the 25-second demo](media-kit/demo.mp4?raw=true)** · [Eight Hugging Face samples](media-kit/README.md#hugging-face-samples) · [Try your own audio](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
+**[Watch the 25-second demo](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)** · [Samples](media-kit/README.md#hugging-face-samples) · [Try your own audio](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
 </div>
 
