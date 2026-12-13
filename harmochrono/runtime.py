@@ -1,4 +1,4 @@
-"""Pure NumPy + ONNXRuntime 48 kHz causal streaming engine for HarmoChrono.
+"""Pure NumPy + ONNXRuntime 16/48 kHz causal streaming engine for HarmoChrono.
 
 Zero PyTorch dependency. Automatically introspects ONNX graph state shapes so the
 exact same runtime serves both HarmoChrono-Base (12.5M, 6L/2A/N=4) and
@@ -16,11 +16,16 @@ import json
 import math
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import onnxruntime as ort
 from huggingface_hub import hf_hub_download
+
+if __package__:
+    from .audio import FULLBAND, StreamingResampler, preset_config, resolve_geometry
+else:  # Used by the standalone modeling_torch benchmark.
+    from audio import FULLBAND, StreamingResampler, preset_config, resolve_geometry
 
 SAMPLE_RATE = 48_000
 N_FFT = 2048
@@ -32,6 +37,8 @@ FLUSH_FRAMES = 4
 DEFAULT_REPO_ID = "VoVanPhuc/HarmoChrono"
 
 DEFAULT_MODELS: dict[str, dict[str, Any]] = {
+    "base_16k": {"repo_id": DEFAULT_REPO_ID, "subdir": "base_16k"},
+    "pro_16k": {"repo_id": DEFAULT_REPO_ID, "subdir": "pro_16k"},
     "pro": {
         "repo_id": DEFAULT_REPO_ID,
         "subdir": "pro",
@@ -56,40 +63,16 @@ _CONFIG_VARIANT_ALIASES = {
 
 
 def periodic_hann_2048() -> np.ndarray:
-    """Periodic Hann window matching exact causal STFT/iSTFT training contract."""
-    n = np.arange(N_FFT, dtype=np.float64)
-    return (0.5 - 0.5 * np.cos(2.0 * math.pi * n / float(N_FFT))).astype(np.float32)
+    return FULLBAND.hann()
 
 
 def exact_ola_inv_env() -> np.ndarray:
-    """Exact overlap-add inverse envelope for N_FFT=2048, HOP=480 (error < 1e-7)."""
-    w = periodic_hann_2048().astype(np.float64)
-    env = np.zeros(HOP_SAMPLES, dtype=np.float64)
-    for k in range(0, (N_FFT + HOP_SAMPLES - 1) // HOP_SAMPLES):
-        s = k * HOP_SAMPLES
-        e = min(N_FFT, s + HOP_SAMPLES)
-        env[: e - s] += w[s:e] ** 2
-    return (1.0 / np.maximum(env, 1e-12)).astype(np.float32)
+    return FULLBAND.inverse_envelope()
 
 
 def _resample_audio(wav: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
-    """High-quality polyphase resampling (uses scipy if available, else FFT fallback)."""
-    if src_sr == dst_sr:
-        return wav.astype(np.float32, copy=False)
-    try:
-        from scipy.signal import resample_poly
-
-        g = math.gcd(src_sr, dst_sr)
-        return resample_poly(wav.astype(np.float32), dst_sr // g, src_sr // g).astype(np.float32)
-    except ImportError:
-        dst_len = max(1, int(round(wav.size * (dst_sr / float(src_sr)))))
-        spec = np.fft.rfft(wav.astype(np.float64))
-        dst_bins = dst_len // 2 + 1
-        out_spec = np.zeros(dst_bins, dtype=np.complex128)
-        copy_bins = min(spec.size, dst_bins)
-        out_spec[:copy_bins] = spec[:copy_bins]
-        out = np.fft.irfft(out_spec, n=dst_len) * (dst_len / float(max(1, wav.size)))
-        return out.astype(np.float32)
+    """Resample a complete mono waveform with the same FIR used for streams."""
+    return StreamingResampler(src_sr, dst_sr).push(wav, final=True)
 
 
 def _parse_device_spec(device: str | None, provider: str | None) -> tuple[str, int]:
@@ -168,7 +151,7 @@ def _build_providers(
 
 
 class VoiceIsolator:
-    """48 kHz causal streaming Voice Isolator powered by ONNX Runtime + NumPy.
+    """16 or 48 kHz causal streaming voice isolation with ONNX Runtime and NumPy.
 
     Supports both 1-frame (`10 ms`) streaming ONNX models (`int8`, `fp16`, `fp32`, `int4`)
     and causal Block-64 (`640 ms`) FP16 ONNX models (`block64_fp16`).
@@ -180,7 +163,7 @@ class VoiceIsolator:
 
     Args:
         onnx_path: Local path to an exported HarmoChrono ONNX file.
-        threads: Intra-op CPU threads for ONNX Runtime (`4` recommended for <9 ms CPU RT).
+        threads: Intra-op CPU threads for ONNX Runtime. Benchmark on the target host.
         provider: Legacy explicit ONNX Runtime execution provider name (e.g.
             `"CPUExecutionProvider"`, `"CUDAExecutionProvider"`, `"CoreMLExecutionProvider"`).
         device: High-level device selector (`"cpu"`, `"cuda"`, `"cuda:0"`, `"tensorrt"`, `"auto"`).
@@ -188,6 +171,8 @@ class VoiceIsolator:
             (automatically falls back if unsupported by the local driver/model).
         trt_cache_dir: Optional directory for cached TensorRT FP16 engines.
         suppression_level: Wet/dry blend percentage in `[0.0, 100.0]` (default `100.0`).
+        attenuation_limit_db: Optional cap on the wet blend, expressed as a dry fraction in dB.
+        input_gain_guard: Use smoothed input gain and compensate on the delayed output.
         config: Optional parsed `config.json` metadata dictionary.
     """
 
@@ -202,6 +187,8 @@ class VoiceIsolator:
         device: str | None = None,
         cuda_graph: bool = True,
         trt_cache_dir: str | Path | None = None,
+        attenuation_limit_db: float | None = None,
+        input_gain_guard: bool = False,
     ) -> None:
         self.onnx_path = Path(onnx_path)
         self.config = config or {}
@@ -249,9 +236,15 @@ class VoiceIsolator:
         self.active_provider = active_provs[0] if active_provs else "CPUExecutionProvider"
         self.use_cuda_iobinding = self.active_provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider")
 
-        self.win = periodic_hann_2048()
-        self.inv_env = exact_ola_inv_env()
+        if not math.isfinite(suppression_level):
+            raise ValueError("suppression_level must be finite")
         self.wet = float(max(0.0, min(1.0, suppression_level / 100.0)))
+
+        if attenuation_limit_db is not None:
+            if not math.isfinite(attenuation_limit_db) or attenuation_limit_db < 0:
+                raise ValueError("attenuation_limit_db must be finite and nonnegative")
+            self.wet = min(self.wet, 1.0 - 10.0 ** (-attenuation_limit_db / 20.0))
+        self.input_gain_guard = input_gain_guard
 
         ins = {inp.name: inp for inp in self.sess.get_inputs()}
         self.out_names = [o.name for o in self.sess.get_outputs()]
@@ -272,7 +265,17 @@ class VoiceIsolator:
         self.inv_freq_f64 = 10000.0 ** (-np.arange(0, self.half_hd, dtype=np.float64) / float(self.half_hd))
 
         meta = self.sess.get_modelmeta().custom_metadata_map or {}
-        self.lookahead_frames = int(meta.get("lookahead_frames", self.config.get("lookahead_frames", 2)))
+        self.geometry, self.lookahead_frames = resolve_geometry(
+            meta, self.config, ins, {o.name: o for o in self.sess.get_outputs()}, self.is_block_mode
+        )
+        self.sample_rate = self.geometry.sample_rate
+        self.hop_samples = self.geometry.hop_length
+        self.n_fft = self.geometry.n_fft
+        self.n_bins = self.geometry.n_bins
+        self.pad_left = self.geometry.pad_left
+        self.flush_frames = self.geometry.flush_frames
+        self.win = self.geometry.hann()
+        self.inv_env = self.geometry.inverse_envelope()
 
         # Pre-map output shapes for zero-allocation GPU IOBinding
         outs_meta = {o.name: tuple(int(d) for d in o.shape) for o in self.sess.get_outputs()}
@@ -289,8 +292,8 @@ class VoiceIsolator:
                 self._state_pairs.append((f"kv_valid_{j}", f"out_kv_valid_{j}"))
 
         # Pre-allocate reusable CPU input buffers for low-overhead framing
-        self._x_in_buf = np.zeros((1, self.block_frames, N_BINS, 2), dtype=np.float32)
-        self._x_apply_buf = np.zeros((1, self.block_frames, N_BINS, 2), dtype=np.float32)
+        self._x_in_buf = np.zeros((1, self.block_frames, self.n_bins, 2), dtype=np.float32)
+        self._x_apply_buf = np.zeros((1, self.block_frames, self.n_bins, 2), dtype=np.float32)
         self._rc_buf = np.zeros((self.block_frames, self.half_hd), dtype=np.float32)
         self._rs_buf = np.zeros((self.block_frames, self.half_hd), dtype=np.float32)
 
@@ -427,6 +430,8 @@ class VoiceIsolator:
         device: str | None = None,
         cuda_graph: bool = True,
         trt_cache_dir: str | Path | None = None,
+        attenuation_limit_db: float | None = None,
+        input_gain_guard: bool = False,
     ) -> "VoiceIsolator":
         """Download and load a pretrained HarmoChrono model from Hugging Face Hub.
 
@@ -439,7 +444,7 @@ class VoiceIsolator:
             variant: Precision/mode variant: `"int8"` (recommended CPU/edge),
                 `"fp16"` (10 ms GPU streaming), `"block64_fp16"` (ultra-fast 640 ms GPU/WebGPU),
                 `"fp32"`, `"int4"`, or `"auto"` (selects `"block64_fp16"` on CUDA/TensorRT, `"int8"` on CPU).
-            preset: Sub-model preset (`"pro"` or `"base"`) when `model_id` is a full repo ID.
+            preset: Sub-model preset such as `"base"` or `"pro_16k"` for a full repo ID.
             device: Target device (`"cpu"`, `"cuda"`, `"cuda:0"`, `"tensorrt"`, `"auto"`).
             cuda_graph: Enable ONNX Runtime CUDA Graph capture/replay on NVIDIA GPUs.
             trt_cache_dir: Optional directory for cached TensorRT FP16 engines.
@@ -460,7 +465,7 @@ class VoiceIsolator:
             valid = list(_VARIANT_FILENAMES.keys()) + ["auto"]
             raise ValueError(f"Unknown variant '{variant}'. Expected one of: {valid}")
 
-        ua = {"library": "harmochrono", "version": "1.0.0"}
+        ua = {"library": "harmochrono", "version": "1.1.0"}
         cfg_file = hf_hub_download(
             repo_id=repo_id,
             filename="config.json",
@@ -471,8 +476,8 @@ class VoiceIsolator:
         )
         cfg = json.loads(Path(cfg_file).read_text(encoding="utf-8"))
 
-        models_cfg = cfg.get("models", {})
-        onnx_map = models_cfg.get(sub_preset, {}).get("onnx_files", {}) or cfg.get("onnx_files", {})
+        selected = preset_config(cfg, sub_preset, resolved_variant)
+        onnx_map = selected.get("onnx_files", {})
         onnx_filename = None
         for key in _CONFIG_VARIANT_ALIASES.get(resolved_variant, (resolved_variant,)):
             if key in onnx_map:
@@ -494,7 +499,9 @@ class VoiceIsolator:
             threads=threads,
             provider=provider,
             suppression_level=suppression_level,
-            config=cfg,
+            attenuation_limit_db=attenuation_limit_db,
+            input_gain_guard=input_gain_guard,
+            config=selected,
             device=device,
             cuda_graph=cuda_graph,
             trt_cache_dir=trt_cache_dir,
@@ -511,6 +518,8 @@ class VoiceIsolator:
         device: str | None = None,
         cuda_graph: bool = True,
         trt_cache_dir: str | Path | None = None,
+        attenuation_limit_db: float | None = None,
+        input_gain_guard: bool = False,
     ) -> "VoiceIsolator":
         """Load directly from a local ONNX file (100% offline)."""
         return cls(
@@ -518,6 +527,8 @@ class VoiceIsolator:
             threads=threads,
             provider=provider,
             suppression_level=suppression_level,
+            attenuation_limit_db=attenuation_limit_db,
+            input_gain_guard=input_gain_guard,
             device=device,
             cuda_graph=cuda_graph,
             trt_cache_dir=trt_cache_dir,
@@ -525,11 +536,11 @@ class VoiceIsolator:
 
     @property
     def algorithmic_delay_samples(self) -> int:
-        return PAD_LEFT + self.lookahead_frames * HOP_SAMPLES
+        return self.pad_left + self.lookahead_frames * self.hop_samples
 
     @property
     def algorithmic_delay_ms(self) -> float:
-        return 1000.0 * self.algorithmic_delay_samples / float(SAMPLE_RATE)
+        return 1000.0 * self.algorithmic_delay_samples / float(self.sample_rate)
 
     def state_ram_mb(self) -> dict[str, float]:
         """Exact streaming state RAM footprint in megabytes."""
@@ -540,10 +551,10 @@ class VoiceIsolator:
         ssm = self.n_layers * np.prod(self.ssm_shape) * 4
         conv = self.n_layers * np.prod(self.conv_shape) * 4
         stft = (
-            PAD_LEFT
-            + N_FFT
-            + (PAD_LEFT + (1 + self.lookahead_frames) * HOP_SAMPLES)
-            + (self.lookahead_frames + 1) * N_BINS * 2
+            self.pad_left
+            + self.n_fft
+            + (self.pad_left + (1 + self.lookahead_frames) * self.hop_samples)
+            + (self.lookahead_frames + 1) * self.n_bins * 2
         ) * 4
         tot = kv_tot + ssm + conv + stft
         return {
@@ -557,9 +568,11 @@ class VoiceIsolator:
 
     def reset(self) -> None:
         """Reset all streaming ring buffers, X-SSM states, GPU state banks, and OLA accumulators."""
-        self.c_hist = np.zeros(PAD_LEFT, dtype=np.float32)
-        self.ola_delta = np.zeros(N_FFT, dtype=np.float32)
-        self.raw_fifo = np.zeros(PAD_LEFT + (1 + self.lookahead_frames) * HOP_SAMPLES, dtype=np.float32)
+        self.c_hist = np.zeros(self.pad_left, dtype=np.float32)
+        self.ola_delta = np.zeros(self.n_fft, dtype=np.float32)
+        self._gain = self._next_gain = 1.0
+        self._gain_fifo = np.ones(self.algorithmic_delay_samples + self.hop_samples, dtype=np.float32)
+        self.raw_fifo = np.zeros(self.pad_left + (1 + self.lookahead_frames) * self.hop_samples, dtype=np.float32)
         self.convs = [np.zeros(self.conv_shape, dtype=np.float32) for _ in range(self.n_layers)]
         self.ssms = [np.zeros(self.ssm_shape, dtype=np.float32) for _ in range(self.n_layers)]
         self.ks = [np.zeros(s, dtype=np.float32) for s in self.k_shapes]
@@ -603,8 +616,30 @@ class VoiceIsolator:
             self.sess.run_with_iobinding(self._iobindings[idx], run_options=self._run_options[idx])
         self._gpu_bank = 1 - idx
 
+    def _guard(self, c: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+        if not self.input_gain_guard:
+            return c, None
+        # Only past hops set the current gain. Smooth each transition and undo
+        # it on the corresponding output samples, even for non-hop-aligned delays.
+        gain = np.linspace(self._gain, self._next_gain, self.hop_samples, dtype=np.float32)
+        self._gain = self._next_gain
+        rms = float(np.sqrt(np.mean(c * c)))
+        target = min(10.0, max(1.0, 0.04 / max(rms, 1e-6))) if rms > 1e-5 else 1.0
+        self._next_gain += (target - self._next_gain) * (0.12 if target > self._gain else 0.55)
+        self._gain_fifo[:-self.hop_samples] = self._gain_fifo[self.hop_samples:]
+        self._gain_fifo[-self.hop_samples:] = gain
+        return c * gain, self._gain_fifo[:self.hop_samples].copy()
+
+    def _blend(self, raw, delta, aligned_gain):
+        mixed = raw + self.wet * delta
+        if aligned_gain is not None:
+            mixed /= aligned_gain
+        if not np.isfinite(mixed).all():
+            raise FloatingPointError("Non-finite model output. Reset the stream before reusing it.")
+        return np.clip(mixed, -1.0, 1.0).astype(np.float32)
+
     def step_block(self, block_samples: np.ndarray) -> np.ndarray:
-        """Process one causal block (`block_frames * 480` samples = 640 ms for Block-64).
+        """Process one causal block (`block_frames * hop_samples` samples = 640 ms for Block-64).
 
         Uses zero-copy on-GPU ping-pong `IOBinding` + CUDA Graph replay when running on
         NVIDIA GPUs (`CUDAExecutionProvider` / `TensorrtExecutionProvider`).
@@ -616,7 +651,7 @@ class VoiceIsolator:
             )
 
         B = self.block_frames
-        need = B * HOP_SAMPLES
+        need = B * self.hop_samples
         blk = np.asarray(block_samples, dtype=np.float32).reshape(-1)
         if blk.size < need:
             blk = np.pad(blk, (0, need - blk.size))
@@ -624,21 +659,24 @@ class VoiceIsolator:
             blk = blk[:need]
 
         # 1. Exact causal STFT + lookahead + raw alignment over all `B` frames
-        raw_aligned_blk = np.empty((B, HOP_SAMPLES), dtype=np.float32)
+        raw_aligned_blk = np.empty((B, self.hop_samples), dtype=np.float32)
+        gains = []
         emit_flags = np.zeros(B, dtype=np.bool_)
         two_pi = 2.0 * math.pi
 
         for f in range(B):
-            c = blk[f * HOP_SAMPLES : (f + 1) * HOP_SAMPLES]
+            c = blk[f * self.hop_samples : (f + 1) * self.hop_samples]
+            c, aligned_gain = self._guard(c)
+            gains.append(aligned_gain)
             c_win = np.concatenate([self.c_hist, c])
-            self.c_hist = c_win[HOP_SAMPLES:].copy()
-            spec = np.fft.rfft(c_win * self.win, n=N_FFT).astype(np.complex64)
+            self.c_hist = c_win[self.hop_samples:].copy()
+            spec = np.fft.rfft(c_win * self.win, n=self.n_fft).astype(np.complex64)
             x_f = np.stack([spec.real, spec.imag], axis=-1).astype(np.float32)
             self._x_in_buf[0, f] = x_f
 
-            self.raw_fifo[:-HOP_SAMPLES] = self.raw_fifo[HOP_SAMPLES:]
-            self.raw_fifo[-HOP_SAMPLES:] = c
-            raw_aligned_blk[f] = self.raw_fifo[:HOP_SAMPLES]
+            self.raw_fifo[:-self.hop_samples] = self.raw_fifo[self.hop_samples:]
+            self.raw_fifo[-self.hop_samples:] = c
+            raw_aligned_blk[f] = self.raw_fifo[:self.hop_samples]
 
             ang = (float(self.frame_pos) * self.inv_freq_f64) % two_pi
             self._rc_buf[f] = np.cos(ang).astype(np.float32)
@@ -693,21 +731,21 @@ class VoiceIsolator:
             if not emit_flags[f]:
                 continue
             delta_c = delta_ri[0, f, :, 0] + 1j * delta_ri[0, f, :, 1]
-            frame_t = np.fft.irfft(delta_c, n=N_FFT).astype(np.float32) * self.win
+            frame_t = np.fft.irfft(delta_c, n=self.n_fft).astype(np.float32) * self.win
             self.ola_delta += frame_t
-            out_delta = self.ola_delta[:HOP_SAMPLES] * self.inv_env
-            self.ola_delta[:-HOP_SAMPLES] = self.ola_delta[HOP_SAMPLES:]
-            self.ola_delta[-HOP_SAMPLES:] = 0.0
-            out[f * HOP_SAMPLES : (f + 1) * HOP_SAMPLES] = np.clip(
-                raw_aligned_blk[f] + self.wet * out_delta, -1.0, 1.0
+            out_delta = self.ola_delta[:self.hop_samples] * self.inv_env
+            self.ola_delta[:-self.hop_samples] = self.ola_delta[self.hop_samples:]
+            self.ola_delta[-self.hop_samples:] = 0.0
+            out[f * self.hop_samples : (f + 1) * self.hop_samples] = self._blend(
+                raw_aligned_blk[f], out_delta, gains[f]
             )
         return out
 
     def step_10ms(self, frame_480: np.ndarray) -> np.ndarray:
-        """Process one 10 ms mono frame (480 samples @ 48 kHz) causally.
+        """Process one 10 ms mono frame (160 samples at 16 kHz or 480 samples at 48 kHz) causally.
 
         Returns:
-            Float32 NumPy array of shape `(480,)` containing the isolated speech frame
+            Float32 NumPy array of length `hop_samples` containing the isolated speech frame
             (aligned to `algorithmic_delay_samples`).
         """
         if self.is_block_mode:
@@ -717,20 +755,21 @@ class VoiceIsolator:
             )
 
         c = np.asarray(frame_480, dtype=np.float32).reshape(-1)
-        if c.size < HOP_SAMPLES:
-            c = np.pad(c, (0, HOP_SAMPLES - c.size))
-        elif c.size > HOP_SAMPLES:
-            c = c[:HOP_SAMPLES]
+        if c.size < self.hop_samples:
+            c = np.pad(c, (0, self.hop_samples - c.size))
+        elif c.size > self.hop_samples:
+            c = c[:self.hop_samples]
 
+        c, aligned_gain = self._guard(c)
         c_win = np.concatenate([self.c_hist, c])
-        self.c_hist = c_win[HOP_SAMPLES:].copy()
-        mic_spec = np.fft.rfft(c_win * self.win, n=N_FFT).astype(np.complex64)
+        self.c_hist = c_win[self.hop_samples:].copy()
+        mic_spec = np.fft.rfft(c_win * self.win, n=self.n_fft).astype(np.complex64)
         x_f = np.stack([mic_spec.real, mic_spec.imag], axis=-1).astype(np.float32)
         self._x_in_buf[0, 0] = x_f
 
-        self.raw_fifo[:-HOP_SAMPLES] = self.raw_fifo[HOP_SAMPLES:]
-        self.raw_fifo[-HOP_SAMPLES:] = c
-        raw_aligned = self.raw_fifo[:HOP_SAMPLES].copy()
+        self.raw_fifo[:-self.hop_samples] = self.raw_fifo[self.hop_samples:]
+        self.raw_fifo[-self.hop_samples:] = c
+        raw_aligned = self.raw_fifo[:self.hop_samples].copy()
 
         ang = (float(self.frame_pos) * self.inv_freq_f64) % (2.0 * math.pi)
         self._rc_buf[0] = np.cos(ang).astype(np.float32)
@@ -801,60 +840,152 @@ class VoiceIsolator:
                 self.slots[j] = (sj + 1) % self.w_pasts[j]
 
         if not emit:
-            return np.zeros(HOP_SAMPLES, dtype=np.float32)
+            return np.zeros(self.hop_samples, dtype=np.float32)
 
         delta_c = delta_ri[0, :, 0] + 1j * delta_ri[0, :, 1]
-        frame_t = np.fft.irfft(delta_c, n=N_FFT).astype(np.float32) * self.win
+        frame_t = np.fft.irfft(delta_c, n=self.n_fft).astype(np.float32) * self.win
         self.ola_delta += frame_t
-        out_delta = self.ola_delta[:HOP_SAMPLES] * self.inv_env
-        self.ola_delta[:-HOP_SAMPLES] = self.ola_delta[HOP_SAMPLES:]
-        self.ola_delta[-HOP_SAMPLES:] = 0.0
-        return np.clip(raw_aligned + self.wet * out_delta, -1.0, 1.0).astype(np.float32)
+        out_delta = self.ola_delta[:self.hop_samples] * self.inv_env
+        self.ola_delta[:-self.hop_samples] = self.ola_delta[self.hop_samples:]
+        self.ola_delta[-self.hop_samples:] = 0.0
+        return self._blend(raw_aligned, out_delta, aligned_gain)
 
     def process_array(
         self,
         wav: np.ndarray,
-        sample_rate: int = SAMPLE_RATE,
+        sample_rate: int | None = None,
         preserve_sample_rate: bool = True,
     ) -> np.ndarray:
-        """Isolate voice from a complete audio waveform (exact delay compensation)."""
+        """Isolate a waveform with file delay compensated. Default to the model's native rate."""
         x = np.asarray(wav, dtype=np.float32)
         if x.ndim > 1:
             x = x.mean(axis=-1)
-        orig_sr = int(sample_rate)
+        orig_sr = self.sample_rate if sample_rate is None else int(sample_rate)
         orig_len = x.size
-        x48 = _resample_audio(x, orig_sr, SAMPLE_RATE)
+        native = _resample_audio(x, orig_sr, self.sample_rate)
 
         self.reset()
-        len48 = x48.size
-        pad_rem = (HOP_SAMPLES - (len48 % HOP_SAMPLES)) % HOP_SAMPLES
-        min_frames = (len48 + pad_rem) // HOP_SAMPLES + FLUSH_FRAMES + self.lookahead_frames
+        n_native = native.size
+        pad_rem = (self.hop_samples - (n_native % self.hop_samples)) % self.hop_samples
+        min_frames = (n_native + pad_rem) // self.hop_samples + self.flush_frames + self.lookahead_frames
 
         if self.is_block_mode:
             B = self.block_frames
             n_blocks = int(math.ceil(min_frames / float(B)))
-            total_samples = n_blocks * B * HOP_SAMPLES
-            xp = np.pad(x48, (0, total_samples - len48))
-            blk_stride = B * HOP_SAMPLES
+            total_samples = n_blocks * B * self.hop_samples
+            xp = np.pad(native, (0, total_samples - n_native))
+            blk_stride = B * self.hop_samples
             chunks = [
                 self.step_block(xp[b * blk_stride : (b + 1) * blk_stride])
                 for b in range(n_blocks)
             ]
         else:
-            total_samples = min_frames * HOP_SAMPLES
-            xp = np.pad(x48, (0, total_samples - len48))
-            chunks = [self.step_10ms(xp[off : off + HOP_SAMPLES]) for off in range(0, xp.size, HOP_SAMPLES)]
+            total_samples = min_frames * self.hop_samples
+            xp = np.pad(native, (0, total_samples - n_native))
+            chunks = [self.step_10ms(xp[off : off + self.hop_samples]) for off in range(0, xp.size, self.hop_samples)]
 
-        y48_all = np.concatenate(chunks)
+        all_samples = np.concatenate(chunks)
         delay = self.algorithmic_delay_samples
-        y48 = y48_all[delay : delay + len48].astype(np.float32)
+        enhanced = all_samples[delay : delay + n_native].astype(np.float32)
 
-        if preserve_sample_rate and orig_sr != SAMPLE_RATE:
-            y_out = _resample_audio(y48, SAMPLE_RATE, orig_sr)
+        if preserve_sample_rate and orig_sr != self.sample_rate:
+            y_out = _resample_audio(enhanced, self.sample_rate, orig_sr)
             if y_out.size < orig_len:
                 y_out = np.pad(y_out, (0, orig_len - y_out.size))
             return np.clip(y_out[:orig_len], -1.0, 1.0).astype(np.float32)
-        return np.clip(y48, -1.0, 1.0).astype(np.float32)
+        return np.clip(enhanced, -1.0, 1.0).astype(np.float32)
+
+    def process_file_streaming(
+        self,
+        in_path: str | Path,
+        out_path: str | Path,
+        *,
+        preserve_sample_rate: bool = True,
+        output_sample_rate: int | None = None,
+        block_samples: int = 16384,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> dict[str, int]:
+        """Stream a file to disk with one reset and one final flush.
+
+        Returns input/output sample counts and rates. Progress reports input
+        frames read. The destination is replaced after a successful close.
+        """
+        import soundfile as sf
+
+        src, dst = Path(in_path), Path(out_path)
+        if src.resolve() == dst.resolve() or (dst.exists() and dst.samefile(src)):
+            raise ValueError("Use distinct input and output files")
+        if block_samples <= 0:
+            raise ValueError("block_samples must be positive")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
+            staging = Path(tmp) / ("output" + dst.suffix)
+            with sf.SoundFile(src) as source:
+                sr, frames = source.samplerate, len(source)
+                out_sr = output_sample_rate if output_sample_rate is not None else (
+                    sr if preserve_sample_rate else self.sample_rate
+                )
+                up = StreamingResampler(sr, self.sample_rate)
+                down = StreamingResampler(self.sample_rate, out_sr)
+                expected = (frames * out_sr + sr - 1) // sr
+                count = 0
+                with sf.SoundFile(staging, "w", samplerate=out_sr, channels=1, subtype="PCM_16") as sink:
+                    def blocks():
+                        for arr in source.blocks(blocksize=block_samples, dtype="float32", always_2d=True):
+                            yield up.push(arr.mean(axis=1))
+                            if progress:
+                                progress(source.tell(), frames)
+                        yield up.push(np.empty(0, dtype=np.float32), final=True)
+
+                    def write(samples):
+                        nonlocal count
+                        data = samples[:expected - count]
+                        if len(data):
+                            if not np.isfinite(data).all():
+                                raise FloatingPointError("Non-finite enhanced audio")
+                            sink.write(np.clip(data, -1.0, 1.0))
+                            count += len(data)
+
+                    for y in self._stream_blocks(blocks()):
+                        write(down.push(y))
+                    write(down.push(np.empty(0, dtype=np.float32), final=True))
+                    if count != expected:
+                        raise RuntimeError(f"Expected {expected} output samples, wrote {count}")
+            staging.replace(dst)
+        return {"input_frames": frames, "input_rate": sr, "output_frames": count, "output_rate": out_sr}
+
+    def _stream_blocks(self, chunks):
+        """Yield aligned audio, bounded by one transfer chunk and the model delay."""
+        self.reset()
+        stride = self.block_frames * self.hop_samples
+        step = self.step_block if self.is_block_mode else self.step_10ms
+        carry = np.empty(0, dtype=np.float32)
+        skip = self.algorithmic_delay_samples
+        for chunk in chunks:
+            x = np.concatenate((carry, chunk)) if carry.size else chunk
+            end = len(x) // stride * stride
+            carry = x[end:].copy()
+            if end:
+                out = np.empty(end, dtype=np.float32)
+                for off in range(0, end, stride):
+                    out[off:off + stride] = step(x[off:off + stride])
+                cut = min(skip, end)
+                skip -= cut
+                if cut < end:
+                    yield out[cut:]
+        # Match process_array even when the pad and the final partial hop
+        # could fit within a single hop. This also leaves identical EOF state.
+        needed = len(carry) + self.algorithmic_delay_samples
+        hops = (len(carry) + self.hop_samples - 1) // self.hop_samples
+        hops += self.flush_frames + self.lookahead_frames
+        blocks = (hops + self.block_frames - 1) // self.block_frames
+        padded = np.pad(carry, (0, blocks * stride - len(carry)))
+        for off in range(0, padded.size, stride):
+            out = step(padded[off:off + stride])
+            cut = min(skip, stride)
+            skip -= cut
+            if off + cut < needed:
+                yield out[cut:needed - off]
 
     def process_file(
         self,
@@ -867,7 +998,7 @@ class VoiceIsolator:
 
         wav, sr = sf.read(str(in_path), dtype="float32")
         out = self.process_array(wav, sample_rate=sr, preserve_sample_rate=preserve_sample_rate)
-        out_sr = sr if preserve_sample_rate else SAMPLE_RATE
+        out_sr = sr if preserve_sample_rate else self.sample_rate
         if out_path is not None:
             out_p = Path(out_path)
             out_p.parent.mkdir(parents=True, exist_ok=True)

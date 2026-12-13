@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-HarmoChrono — Compact Real-Time 48 kHz Streaming Voice Isolator Architecture.
+HarmoChrono — Compact Real-Time 16/48 kHz Streaming Voice Isolator Architecture.
 
 Original causal architecture designed for low-latency CPU and browser (WebGPU/WASM) speech isolation:
 
   1. Psychoacoustic Factorized Hyper-Codec (`PFH-Enc` & `PFH-Dec`):
-     - Scale- & bandwidth-invariant per-band `LayerNorm(raw_RI)` encoder over 46 non-uniform fullband
-       subbands covering `0..24 kHz` (zero cold-start muting).
+     - Scale- & bandwidth-invariant per-band `LayerNorm(raw_RI)` encoder over 46 fullband
+       or 30 wideband subbands.
      - Dedicated Nonlinear Acoustic Stem (`Stem-SwiGLU`).
      - Shared 2-Layer FiLM-Modulated Spectral Trunk with high arithmetic intensity on CPU/WebGPU/WASM.
      - Zone-Adaptive Zero-Init Output Head: unconstrained per-bin complex mask + bounded residual in `0..8 kHz`
-       (`b0..30`) + Orthogonal DCT-II Smooth Spectral Basis (`R_hf = 12` modes) in `8..24 kHz` (`b31..45`).
+       (all 16 kHz bands) plus a DCT-II basis for fullband buckets wider than 24 bins.
      - Compact `PFH-Dec` (`~0.73M`, `1.46 MB` FP16-protected inside `model_int8.onnx`), preserving high clean fidelity.
 
   2. Bidirectional Harmonic Structured State-Space Dual (`Bi-HSSD`):
-     - Loop-free `46x46` semiseparable log-decay selective attention operator (upward `F0 -> HF` and downward
+     - Loop-free band-to-band semiseparable log-decay selective attention operator (upward `F0 -> HF` and downward
        `HF -> F0` heads + learned psychoacoustic relative harmonic bias + cross-band `k=3` DWConv + `SiLU` gate).
      - 100% pure parallel Opset-17 `MatMul + Sub + Clip + Add + Softmax` with zero sequential frequency loops.
 
@@ -42,11 +42,15 @@ from typing import Optional
 
 import numpy as np
 import onnx
-import onnxruntime as ort
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
+
+if __package__:
+    from .audio import FULLBAND, WIDEBAND, geometry
+else:  # Support running this module as a stand-alone local benchmark.
+    from audio import FULLBAND, WIDEBAND, geometry
 
 SR_48K = 48000
 N_FFT = 2048
@@ -91,6 +95,21 @@ def build_band_edges_46(
 # Exact Causal STFT / iSTFT (Perfect Reconstruction < 1e-7, Matching Streaming!)
 # ==============================================================================
 
+def build_band_edges_30() -> list[tuple[int, int]]:
+    """Native 16 kHz. Include Nyquist exactly once in the 21-bin final band."""
+    widths = [4] * 10 + [10] * 12 + [20] * 7 + [21]
+    starts = np.cumsum([0] + widths).tolist()
+    return list(zip(starts, starts[1:]))
+
+
+def _window_geometry(win: torch.Tensor):
+    if win.numel() == WIDEBAND.n_fft:
+        return WIDEBAND
+    if win.numel() == FULLBAND.n_fft:
+        return FULLBAND
+    raise ValueError("Unsupported STFT window")
+
+
 def periodic_hann_2048() -> np.ndarray:
     n = np.arange(N_FFT, dtype=np.float64)
     return (0.5 - 0.5 * np.cos(2.0 * math.pi * n / float(N_FFT))).astype(np.float32)
@@ -108,34 +127,36 @@ def exact_ola_inv_env() -> np.ndarray:
 
 
 def causal_stft_batch_torch(wav: torch.Tensor, win: torch.Tensor, extra_frames: int = 0) -> tuple[torch.Tensor, int]:
+    spec_cfg = _window_geometry(win)
     orig_len = int(wav.shape[-1])
-    pad_rem = (HOP - (orig_len % HOP)) % HOP
-    pad_right = pad_rem + (FLUSH_FRAMES + int(extra_frames)) * HOP
-    x = F.pad(wav.float(), (PAD_LEFT, pad_right))
-    frames = x.unfold(dimension=-1, size=N_FFT, step=HOP)
-    spec = torch.fft.rfft(frames * win[None, None, :], n=N_FFT, dim=-1)
+    pad_rem = (spec_cfg.hop_length - (orig_len % spec_cfg.hop_length)) % spec_cfg.hop_length
+    pad_right = pad_rem + (spec_cfg.flush_frames + int(extra_frames)) * spec_cfg.hop_length
+    x = F.pad(wav.float(), (spec_cfg.pad_left, pad_right))
+    frames = x.unfold(dimension=-1, size=spec_cfg.n_fft, step=spec_cfg.hop_length)
+    spec = torch.fft.rfft(frames * win[None, None, :], n=spec_cfg.n_fft, dim=-1)
     return spec, orig_len
 
 
 def causal_istft_batch_torch(spec: torch.Tensor, win: torch.Tensor, orig_len: int) -> torch.Tensor:
+    spec_cfg = _window_geometry(win)
     B, T, _ = spec.shape
-    frames = torch.fft.irfft(spec, n=N_FFT, dim=-1) * win[None, None, :]
-    out_len = (T - 1) * HOP + N_FFT
+    frames = torch.fft.irfft(spec, n=spec_cfg.n_fft, dim=-1) * win[None, None, :]
+    out_len = (T - 1) * spec_cfg.hop_length + spec_cfg.n_fft
     y = F.fold(
         frames.transpose(1, 2),
         output_size=(1, out_len),
-        kernel_size=(1, N_FFT),
-        stride=(1, HOP),
+        kernel_size=(1, spec_cfg.n_fft),
+        stride=(1, spec_cfg.hop_length),
     ).squeeze(1).squeeze(1)
-    w2 = (win * win).view(1, N_FFT, 1).expand(1, N_FFT, T)
+    w2 = (win * win).view(1, spec_cfg.n_fft, 1).expand(1, spec_cfg.n_fft, T)
     env = F.fold(
         w2,
         output_size=(1, out_len),
-        kernel_size=(1, N_FFT),
-        stride=(1, HOP),
+        kernel_size=(1, spec_cfg.n_fft),
+        stride=(1, spec_cfg.hop_length),
     ).squeeze(1).squeeze(1)
     y = y / env.clamp(min=1e-8)
-    return y[:, PAD_LEFT : PAD_LEFT + orig_len]
+    return y[:, spec_cfg.pad_left : spec_cfg.pad_left + orig_len]
 
 
 # ==============================================================================
@@ -270,6 +291,7 @@ class _PFHEncBucket(nn.Module):
         self.register_buffer("v_mask", v_mask, persistent=False)
         self.register_buffer("cnt", torch.tensor([2.0 * w for w in widths], dtype=torch.float32)[:, None], persistent=False)
 
+        self.eps = 1e-5
         self.ln_w = nn.Parameter(torch.ones(self.n_bands, in_dim))
         self.ln_b = nn.Parameter(torch.zeros(self.n_bands, in_dim))
         w_init = torch.zeros(self.n_bands, in_dim, d_model)
@@ -284,7 +306,9 @@ class _PFHEncBucket(nn.Module):
         mean = (xm * self.v_mask[:, None, :]).sum(dim=-1, keepdim=True) / self.cnt[:, None, :]
         cent = (xm - mean) * self.v_mask[:, None, :]
         var = (cent * cent).sum(dim=-1, keepdim=True) / self.cnt[:, None, :]
-        xn = cent * torch.rsqrt(var + 1e-5)
+        # The encoder promotes x_pad before gathering. Extra no-op casts here
+        # break the ORT normalization fusion for some static band widths.
+        xn = cent * torch.rsqrt(var + self.eps)
         xn = (xn * self.ln_w[:, None, :] + self.ln_b[:, None, :]) * self.v_mask[:, None, :]
         return torch.matmul(xn, self.proj_w) + self.proj_b  # (Kb, BT, D)
 
@@ -712,7 +736,7 @@ class HarmoChronoBlock(nn.Module):
 # ==============================================================================
 
 class _FullRankDecBucket(nn.Module):
-    """Exact full-rank per-bin Zero-Init projection for speech-critical `0..8 kHz` bands (`b0..30` + `b45`)."""
+    """Exact full-rank per-bin Zero-Init projection for speech-critical `0..8 kHz` bands (`b0..31` + `b44..45`)."""
 
     def __init__(self, items: list[tuple[int, int, int]], d_dec: int):
         super().__init__()
@@ -918,10 +942,17 @@ class HarmoChrono(nn.Module):
         lookahead_frames: int = 2,
         correction_bound: float = 0.5,
         grad_checkpointing: bool = False,
+        sample_rate: int = SR_48K,
+        encoder_eps: float = 1e-5,
     ):
         super().__init__()
         assert len(attn_windows) == num_layers
-        self.edges = build_band_edges_46()
+        self.geometry = geometry(sample_rate)
+        self.sample_rate = self.geometry.sample_rate
+        self.encoder_eps = float(encoder_eps)
+        if not math.isfinite(self.encoder_eps) or self.encoder_eps <= 0:
+            raise ValueError("encoder_eps must be finite and positive")
+        self.edges = build_band_edges_46() if self.geometry == FULLBAND else build_band_edges_30()
         self.n_bands = len(self.edges)
         self.d_model = int(d_model)
         self.num_layers = int(num_layers)
@@ -957,6 +988,8 @@ class HarmoChrono(nn.Module):
         ]
 
         self.encoder = PFHEncoder46(self.edges, d_model=self.d_model, stem_ffn_dim=self.stem_ffn_dim)
+        for bucket in self.encoder.buckets:
+            bucket.eps = self.encoder_eps
         self.blocks = nn.ModuleList([
             HarmoChronoBlock(
                 n_bands=self.n_bands,
@@ -973,7 +1006,7 @@ class HarmoChrono(nn.Module):
             for i in range(num_layers)
         ])
         self.decoder = PFHDecoder46(self.edges, d_model=self.d_model, d_dec=self.dec_dim, hf_dct_modes=self.hf_dct_modes)
-        self.register_buffer("win", torch.from_numpy(periodic_hann_2048()), persistent=False)
+        self.register_buffer("win", torch.from_numpy(self.geometry.hann()), persistent=False)
 
     def serving_num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -995,6 +1028,8 @@ class HarmoChrono(nn.Module):
             "attn_windows": list(self.attn_windows),
             "lookahead_frames": self.lookahead_frames,
             "correction_bound": self.correction_bound,
+            "sample_rate": self.sample_rate,
+            "encoder_eps": self.encoder_eps,
         }
 
     def compute_correction_ri(self, raw: torch.Tensor, x_ri: torch.Tensor) -> torch.Tensor:
@@ -1042,7 +1077,7 @@ class HarmoChrono(nn.Module):
         return_features: bool = False,
     ):
         """
-        End-to-end differentiable 48 kHz mono waveform forward:
+        End-to-end differentiable native-rate mono waveform forward:
           `wav_48k: (B, L)` -> `(y_hat: (B, L), s_hat_ri: (B, T, 1025, 2)[, feat_dict])`
         Uses Exact Waveform Residual `y_hat = wav_48k + causal_istft(delta_spec)`!
         """
@@ -1066,8 +1101,8 @@ class HarmoChrono(nn.Module):
         if squeeze:
             audio = audio[None]
         B, n = audio.shape
-        chunk = int(round(chunk_seconds * SR_48K))
-        overlap = int(round(overlap_seconds * SR_48K))
+        chunk = int(round(chunk_seconds * self.sample_rate))
+        overlap = int(round(overlap_seconds * self.sample_rate))
         if n <= chunk:
             y, _ = self(audio)
             return y[0] if squeeze else y
@@ -1149,12 +1184,18 @@ class HarmoChronoStepONNX(nn.Module):
         return (delta_ri, *u_outs, *ssm_outs, *kv_curs)
 
 
-def _stamp_onnx(gm: onnx.ModelProto, core: HarmoChrono, dst: Path) -> None:
+def _stamp_onnx(gm: onnx.ModelProto, core: HarmoChrono, dst: Path, block_frames: int = 1) -> None:
     gm.producer_name = "harmochrono"
-    gm.producer_version = "1.0.0"
+    gm.producer_version = "1.1.0"
     gm.doc_string = ""
     gm.metadata_props.clear()
     for k, v in [
+        ("sample_rate", str(core.sample_rate)),
+        ("hop_length", str(core.geometry.hop_length)),
+        ("n_fft", str(core.geometry.n_fft)),
+        ("n_bands", str(core.n_bands)),
+        ("block_frames", str(block_frames)),
+        ("encoder_eps", str(core.encoder_eps)),
         ("lookahead_frames", str(int(core.lookahead_frames))),
         ("attn_windows", ",".join(str(w) for w in core.attn_windows if w > 0)),
         ("head_dim", str(int(core.head_dim))),
@@ -1314,10 +1355,68 @@ def _cast_selected_inits_fp16(src_path: Path, dst_path: Path, min_elems: int = 1
     onnx.save(model, str(dst_path))
 
 
+def _half_graph(graph):
+    from onnxruntime.transformers.float16 import convert_float_to_float16
+    fp32_ops = {"Softmax", "Sqrt", "Pow", "ReduceMean", "ReduceSum", "Exp", "Softplus"}
+    protected = {
+        node.name for node in graph.graph.node
+        if "/encoder/buckets" in node.name and node.op_type != "MatMul"
+    }
+    # An unnormalized FFT coefficient can exceed 256. Its square then exceeds
+    # FP16's finite range, even for valid, unclipped PCM. Keep the entire
+    # real² + imaginary² + epsilon path in FP32 through the square root.
+    energy = set()
+    for node in graph.graph.node:
+        if node.op_type == "Pow":
+            energy.update(node.output)
+        elif node.op_type == "Add" and any(name in energy for name in node.input):
+            protected.add(node.name)
+            energy.update(node.output)
+
+    # ORT inserts a pair of casts even between consecutive protected ops.
+    # Retain their original FP32 edges and let FP16 consumers use the casts.
+    kept = [n for n in graph.graph.node if n.op_type in fp32_ops or n.name in protected]
+    outputs = {v: (n.name, i) for n in kept for i, v in enumerate(n.output) if v}
+    fp32_edges = [(n.name, i, *outputs[v]) for n in kept for i, v in enumerate(n.input) if v in outputs]
+    half = convert_float_to_float16(
+        onnx.shape_inference.infer_shapes(graph), keep_io_types=True,
+        op_block_list=sorted(fp32_ops), node_block_list=sorted(protected),
+    )
+    by_name = {n.name: n for n in half.graph.node}
+    for consumer, index, producer, slot in fp32_edges:
+        by_name[consumer].input[index] = by_name[producer].output[slot]
+
+    # The converter may append graph-input Casts after their consumers.
+    # Restore producer order before running the ONNX checker or other runtimes.
+    from graphlib import TopologicalSorter
+    nodes = list(half.graph.node)
+    producers = {v: i for i, node in enumerate(nodes) for v in node.output if v}
+    dependencies = {i: [producers[v] for v in node.input if v in producers]
+                    for i, node in enumerate(nodes)}
+    order = list(TopologicalSorter(dependencies).static_order())
+    # Remove orphan casts so runtimes cannot execute the overflowing path.
+    used = {v.name for v in half.graph.output}
+    active = []
+    for i in reversed(order):
+        if used.intersection(nodes[i].output):
+            active.append(nodes[i])
+            used.update(nodes[i].input)
+    del half.graph.node[:]
+    half.graph.node.extend(reversed(active))
+    info = [v for v in half.graph.value_info if v.name in used]
+    del half.graph.value_info[:]
+    half.graph.value_info.extend(info)
+    onnx.checker.check_model(half)
+    return half
+
+
 def export_harmochrono_onnx(
     model: HarmoChrono,
     out_dir: Path,
     prefix: str = "model",
+    *,
+    include_int4: bool = True,
+    include_block64: bool = False,
 ) -> dict[str, Path]:
     """
     Export 4 ONNX streaming artifacts:
@@ -1347,8 +1446,8 @@ def export_harmochrono_onnx(
         kv_out_names.extend([f"k_cur_{j}", f"v_cur_{j}"])
 
     dummy = (
-        torch.zeros(1, 1, N_BINS, 2),
-        torch.zeros(1, 1, N_BINS, 2),
+        torch.zeros(1, 1, m_cpu.geometry.n_bins, 2),
+        torch.zeros(1, 1, m_cpu.geometry.n_bins, 2),
         torch.ones(1, hd // 2),
         torch.zeros(1, hd // 2),
         *[torch.zeros(m_cpu.n_bands, m_cpu.ssm_inner, m_cpu.conv_pad) for _ in range(L)],
@@ -1387,14 +1486,7 @@ def export_harmochrono_onnx(
     _stamp_onnx(gm, m_cpu, fp32_path)
 
     # 2. WebGPU-ready FP16 (shape-inferred clean FP16; keep Softmax/Exp/Sqrt/ReduceSum/Softplus in FP32!)
-    from onnxruntime.transformers.float16 import convert_float_to_float16
-    gm_inf = onnx.shape_inference.infer_shapes(gm)
-    gm16 = convert_float_to_float16(
-        gm_inf,
-        keep_io_types=True,
-        disable_shape_infer=False,
-        op_block_list=["Softmax", "Sqrt", "Pow", "ReduceMean", "ReduceSum", "Exp", "Softplus"],
-    )
+    gm16 = _half_graph(gm)
     _stamp_onnx(gm16, m_cpu, fp16_path)
 
     # Protect ONLY clean-fidelity-critical PFH-Dec & raw PFH-Enc bucket projections (NOT stem_swiglu!)
@@ -1417,6 +1509,16 @@ def export_harmochrono_onnx(
     _cast_selected_inits_fp16(tmp_i8, int8_path, min_elems=1024)
     tmp_i8.unlink(missing_ok=True)
     _stamp_onnx(onnx.load(str(int8_path)), m_cpu, int8_path)
+
+    paths = {"fp32": fp32_path, "fp16": fp16_path, "int8": int8_path}
+    if include_block64:
+        if __package__:
+            from .block import export_block64
+        else:
+            from block import export_block64
+        paths["block64_fp16"] = export_block64(m_cpu, out_dir, prefix, dummy, in_names)
+    if not include_int4:
+        return paths
 
     # 4. Mixed-Precision INT4 (`com.microsoft::MatMulNBits` bs=64 on SwiGLU/Bi-HSSD/PyGQA) + INT8 SSM + FP16 PFH-Dec/Enc
     ssm_only_excl = [
@@ -1442,7 +1544,7 @@ def export_harmochrono_onnx(
     _stamp_onnx(onnx.load(str(int4_path)), m_cpu, int4_path)
     print(f"  [INT4] Quantized {n_q4} backbone MatMul/Gemm nodes to 4-bit MatMulNBits (bs=64) + INT8 SSM + FP16 Decoder.", flush=True)
 
-    return {"fp32": fp32_path, "fp16": fp16_path, "int8": int8_path, "int4": int4_path}
+    return {**paths, "int4": int4_path}
 
 
 # ==============================================================================
@@ -1450,156 +1552,23 @@ def export_harmochrono_onnx(
 # ==============================================================================
 
 class HarmoChronoRuntime:
-    """Pure NumPy + ONNXRuntime 48 kHz causal streaming runtime (float64 RoPE -> infinite-stream exact parity!)."""
+    """Compatibility wrapper for the benchmark API. Use VoiceIsolator in applications."""
 
-    def __init__(
-        self,
-        onnx_path: str | Path,
-        threads: int = 2,
-        provider: str = "CPUExecutionProvider",
-        suppression_level: float = 100.0,
-    ):
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = int(threads)
-        so.inter_op_num_threads = 1
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        provs = [provider] if provider == "CPUExecutionProvider" else [provider, "CPUExecutionProvider"]
-        self.sess = ort.InferenceSession(str(onnx_path), so, providers=provs)
-        self.win = periodic_hann_2048()
-        self.inv_env = exact_ola_inv_env()
-        self.wet = float(max(0.0, min(1.0, suppression_level / 100.0)))
-
-        ins = {inp.name: inp for inp in self.sess.get_inputs()}
-        self.n_layers = sum(1 for k in ins if k.startswith("ssm_"))
-        self.n_attn = sum(1 for k in ins if k.startswith("k_cache_"))
-        self.conv_shape = tuple(int(d) for d in ins["conv_0"].shape)
-        self.ssm_shape = tuple(int(d) for d in ins["ssm_0"].shape)
-        self.k_shapes = [tuple(int(d) for d in ins[f"k_cache_{j}"].shape) for j in range(self.n_attn)]
-        self.v_shapes = [tuple(int(d) for d in ins[f"v_cache_{j}"].shape) for j in range(self.n_attn)]
-        self.val_shapes = [tuple(int(d) for d in ins[f"kv_valid_{j}"].shape) for j in range(self.n_attn)]
-        self.w_pasts = [int(s[2]) for s in self.k_shapes]
-        self.half_hd = int(ins["rope_cos"].shape[1])
-        self.inv_freq_f64 = 10000.0 ** (-np.arange(0, self.half_hd, dtype=np.float64) / float(self.half_hd))
-
-        meta = self.sess.get_modelmeta().custom_metadata_map or {}
-        self.lookahead_frames = int(meta.get("lookahead_frames", "2"))
-        self.out_names = [o.name for o in self.sess.get_outputs()]
-        self.reset()
-
-    def state_ram_bytes(self) -> dict[str, float]:
-        kv_tot = sum(
-            (np.prod(self.k_shapes[j]) + np.prod(self.v_shapes[j]) + np.prod(self.val_shapes[j])) * 4
-            for j in range(self.n_attn)
-        )
-        ssm = self.n_layers * np.prod(self.ssm_shape) * 4
-        conv = self.n_layers * np.prod(self.conv_shape) * 4
-        stft = (PAD_LEFT + N_FFT + (PAD_LEFT + (1 + self.lookahead_frames) * HOP) + (self.lookahead_frames + 1) * N_BINS * 2) * 4
-        tot = kv_tot + ssm + conv + stft
-        return {
-            "kv_cache_fp32_mb": round(float(kv_tot) / 1e6, 3),
-            "ssm_state_fp32_mb": round(float(ssm) / 1e6, 3),
-            "conv_cache_fp32_mb": round(float(conv) / 1e6, 3),
-            "stft_ola_fp32_mb": round(float(stft) / 1e6, 3),
-            "total_fp32_mb": round(float(tot) / 1e6, 3),
-            "total_fp16_mb": round(float(tot) * 0.5 / 1e6, 3),
-        }
-
-    def reset(self) -> None:
-        self.c_hist = np.zeros(PAD_LEFT, dtype=np.float32)
-        self.ola_delta = np.zeros(N_FFT, dtype=np.float32)
-        self.raw_fifo = np.zeros(PAD_LEFT + (1 + self.lookahead_frames) * HOP, dtype=np.float32)
-        self.convs = [np.zeros(self.conv_shape, dtype=np.float32) for _ in range(self.n_layers)]
-        self.ssms = [np.zeros(self.ssm_shape, dtype=np.float32) for _ in range(self.n_layers)]
-        self.ks = [np.zeros(s, dtype=np.float32) for s in self.k_shapes]
-        self.vs = [np.zeros(s, dtype=np.float32) for s in self.v_shapes]
-        self.vals = [np.zeros(s, dtype=np.float32) for s in self.val_shapes]
-        self.slots = [0 for _ in range(self.n_attn)]
-        self.x_fifo: list[np.ndarray] = []
-        self.frame_pos = 0
-
-    def step_10ms(self, mic_480: np.ndarray) -> np.ndarray:
-        c = np.asarray(mic_480, dtype=np.float32).reshape(-1)
-        if c.size < HOP:
-            c = np.pad(c, (0, HOP - c.size))
-        elif c.size > HOP:
-            c = c[:HOP]
-
-        c_win = np.concatenate([self.c_hist, c])
-        self.c_hist = c_win[HOP:].copy()
-        mic_spec = np.fft.rfft(c_win * self.win, n=N_FFT).astype(np.complex64)
-        x_in_ri = np.stack([mic_spec.real, mic_spec.imag], axis=-1).astype(np.float32)[None, None, :, :]
-
-        self.raw_fifo[:-HOP] = self.raw_fifo[HOP:]
-        self.raw_fifo[-HOP:] = c
-        raw_aligned = self.raw_fifo[:HOP].copy()
-
-        ang = (float(self.frame_pos) * self.inv_freq_f64) % (2.0 * math.pi)
-        rope_cos = np.cos(ang).astype(np.float32)[None, :]
-        rope_sin = np.sin(ang).astype(np.float32)[None, :]
-        self.frame_pos += 1
-
-        self.x_fifo.append(x_in_ri)
-        if len(self.x_fifo) <= self.lookahead_frames:
-            x_apply_ri = np.zeros_like(x_in_ri)
-            emit = False
+    def __init__(self, onnx_path, threads=2, provider="CPUExecutionProvider", suppression_level=100.0):
+        if __package__:
+            from .runtime import VoiceIsolator
         else:
-            x_apply_ri = self.x_fifo.pop(0)
-            emit = True
+            from runtime import VoiceIsolator
+        self.runtime = VoiceIsolator(onnx_path, threads, provider, suppression_level)
 
-        feeds = {
-            "x_in_ri": x_in_ri,
-            "x_apply_ri": x_apply_ri,
-            "rope_cos": rope_cos,
-            "rope_sin": rope_sin,
-        }
-        L = self.n_layers
-        for i in range(L):
-            feeds[f"conv_{i}"] = self.convs[i]
-            feeds[f"ssm_{i}"] = self.ssms[i]
-        for j in range(self.n_attn):
-            feeds[f"k_cache_{j}"] = self.ks[j]
-            feeds[f"v_cache_{j}"] = self.vs[j]
-            feeds[f"kv_valid_{j}"] = self.vals[j]
+    def __getattr__(self, key):
+        return getattr(self.runtime, key)
 
-        outs = self.sess.run(self.out_names, feeds)
-        delta_ri = outs[0]
-        # O(1) in-place conv shift & SSM update
-        for i in range(L):
-            self.convs[i][:, :, :-1] = self.convs[i][:, :, 1:]
-            self.convs[i][:, :, -1] = outs[1 + i]
-            self.ssms[i] = outs[1 + L + i]
-        # O(1) zero-copy ring-buffer KV write (RoPE keys are absolute-rotated -> slot-order invariant!)
-        kv_base = 1 + 2 * L
-        for j in range(self.n_attn):
-            kj_cur = outs[kv_base + 2 * j]
-            vj_cur = outs[kv_base + 2 * j + 1]
-            sj = self.slots[j]
-            self.ks[j][:, :, sj : sj + 1, :] = kj_cur
-            self.vs[j][:, :, sj : sj + 1, :] = vj_cur
-            self.vals[j][0, 0, 0, sj] = 1.0
-            self.slots[j] = (sj + 1) % self.w_pasts[j]
+    def state_ram_bytes(self):
+        return self.runtime.state_ram_mb()
 
-        if not emit:
-            return np.zeros(HOP, dtype=np.float32)
-
-        delta_c = delta_ri[0, :, 0] + 1j * delta_ri[0, :, 1]
-        frame_t = np.fft.irfft(delta_c, n=N_FFT).astype(np.float32) * self.win
-        self.ola_delta += frame_t
-        out_delta = self.ola_delta[:HOP] * self.inv_env
-        self.ola_delta[:-HOP] = self.ola_delta[HOP:]
-        self.ola_delta[-HOP:] = 0.0
-        return (raw_aligned + self.wet * out_delta).astype(np.float32)
-
-    def process_file(self, wav_48k: np.ndarray) -> np.ndarray:
-        self.reset()
-        x = np.asarray(wav_48k, dtype=np.float32).reshape(-1)
-        orig_len = x.size
-        pad_rem = (HOP - (orig_len % HOP)) % HOP
-        xp = np.pad(x, (0, pad_rem + (FLUSH_FRAMES + self.lookahead_frames) * HOP))
-        chunks = [self.step_10ms(xp[off : off + HOP]) for off in range(0, xp.size, HOP)]
-        y_all = np.concatenate(chunks)
-        delay = PAD_LEFT + self.lookahead_frames * HOP
-        return y_all[delay : delay + orig_len].astype(np.float32)
+    def process_file(self, wav_48k):
+        return self.runtime.process_array(wav_48k, self.runtime.sample_rate)
 
 
 # ==============================================================================
@@ -1631,14 +1600,17 @@ def analytic_budget(model: HarmoChrono) -> dict:
     n_attn = len(model.attn_layer_indices)
 
     macs = {
-        "pfh_encoder": 2 * N_BINS * D,
+        "pfh_encoder": 2 * model.geometry.n_bins * D,
         "stem_swiglu": K * 3 * D * model.stem_ffn_dim,
         "x_ssm": model.num_layers * K * (D * 2 * Cs + Cs * model.ssm_conv + Cs * (dt_rank + 2 * N) + dt_rank * Cs + 3 * Cs * N + Cs * D),
         "pygqa_xattn_linear": n_attn * K * (D * (D + 2 * Hkv * hd) + D * D),
         "pygqa_xattn_kv": K * H * 2 * W_sum * hd,
         "bi_hssd": model.num_layers * (K * (D * (4 * D + H) + D * D + 3 * D) + 2 * K * K * D + H * K * K),
         "ffn_swiglu": K * ((model.num_layers - 1) * 3 * D * model.mid_ffn_dim + 3 * D * model.exit_ffn_dim),
-        "pfh_decoder": K * (D * model.dec_dim + model.dec_dim * model.dec_dim) + (4 * 342 * model.dec_dim + 14 * 4 * model.hf_dct_modes * model.dec_dim + 4 * 683 * model.hf_dct_modes),
+        "pfh_decoder": K * (D * model.dec_dim + model.dec_dim * model.dec_dim) + (
+            4 * model.geometry.n_bins * model.dec_dim if model.geometry == WIDEBAND
+            else 4 * 343 * model.dec_dim + 12 * 4 * model.hf_dct_modes * model.dec_dim + 4 * 682 * model.hf_dct_modes
+        ),
     }
     tot_macs = sum(macs.values())
     return {

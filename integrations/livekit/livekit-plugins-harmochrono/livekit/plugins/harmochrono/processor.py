@@ -8,20 +8,21 @@ from pathlib import Path
 import numpy as np
 from livekit import rtc
 
-from harmochrono import HOP_SAMPLES, SAMPLE_RATE, VoiceIsolator
-from harmochrono.runtime import _resample_audio
+from harmochrono import VoiceIsolator
+from harmochrono.audio import StreamingResampler
 
 
 class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
-    """Self-hosted 48 kHz causal Voice Isolation & Background Voice Cancellation (BVC)
+    """Self-hosted 16/48 kHz causal Voice Isolation & Background Voice Cancellation (BVC)
     frame processor implementing `livekit.rtc.FrameProcessor[rtc.AudioFrame]`.
 
     Drop-in compatible with `livekit.agents.room_io.RoomInputOptions(noise_cancellation=...)`
-    and `AudioInputOptions(noise_cancellation=...)` — runs 100% locally on CPU (`< 9 ms` /
-    10 ms hop) or NVIDIA CUDA (`IOBinding` + CUDA Graphs) with zero cloud API fees.
+    and `AudioInputOptions(noise_cancellation=...)`. Runs locally. Packet buffering
+    adds up to one model hop plus the lookahead of the two sample-rate filters.
 
     Args:
-        model: Preset name (`"pro"` 22.6M or `"base"` 12.5M) or Hugging Face repo ID.
+        model: Explicit preset or Hugging Face repo ID. Local ONNX paths take priority.
+        sample_rate: Configure the pipeline rate. A 16 kHz pipeline defaults to pro_16k.
         variant: ONNX streaming variant (`"int8"` recommended for CPU, `"fp16"` for NVIDIA CUDA,
             `"fp32"`, or `"int4"`). Must be a 1-frame (10 ms) streaming variant.
         onnx_path: Optional local `.onnx` file path (skips Hugging Face Hub, 100% offline).
@@ -35,7 +36,7 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
     def __init__(
         self,
         *,
-        model: str = "pro",
+        model: str | None = None,
         variant: str | None = None,
         onnx_path: str | Path | None = None,
         device: str = "cpu",
@@ -43,6 +44,9 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
         suppression_level: float = 100.0,
         enabled: bool = True,
         cuda_graph: bool = True,
+        sample_rate: int | None = None,
+        attenuation_limit_db: float | None = None,
+        input_gain_guard: bool = False,
     ) -> None:
         self._enabled = bool(enabled)
         self._closed = False
@@ -60,15 +64,19 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
                 device=device,
                 cuda_graph=cuda_graph,
                 suppression_level=suppression_level,
+                attenuation_limit_db=attenuation_limit_db,
+                input_gain_guard=input_gain_guard,
             )
         else:
             self._isolator = VoiceIsolator.from_pretrained(
-                model_id=model,
+                model_id=model or ("pro_16k" if sample_rate == 16000 else "pro"),
                 variant=resolved_variant,
                 threads=threads,
                 device=device,
                 cuda_graph=cuda_graph,
                 suppression_level=suppression_level,
+                attenuation_limit_db=attenuation_limit_db,
+                input_gain_guard=input_gain_guard,
             )
 
         if self._isolator.is_block_mode:
@@ -77,13 +85,21 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
                 "variant ('int8', 'fp16', 'fp32', or 'int4'), not a Block-64 model."
             )
 
-        self._in_buf48 = np.zeros(0, dtype=np.float32)
+        self._pending = np.zeros(0, dtype=np.float32)
         self._out_buf = np.zeros(0, dtype=np.float32)
         self._last_sr: int | None = None
+        self._buffering_delay_samples = 0
+        self._input_converter: StreamingResampler | None = None
+        self._output_converter: StreamingResampler | None = None
 
     @property
     def isolator(self) -> VoiceIsolator:
         return self._isolator
+
+    @property
+    def buffering_delay_samples(self) -> int:
+        """Fixed packet and resampler delay, in transport samples, excluding model delay."""
+        return self._buffering_delay_samples
 
     @property
     def enabled(self) -> bool:
@@ -104,9 +120,11 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
 
     def _reset_locked(self) -> None:
         self._isolator.reset()
-        self._in_buf48 = np.zeros(0, dtype=np.float32)
+        self._pending = np.zeros(0, dtype=np.float32)
         self._out_buf = np.zeros(0, dtype=np.float32)
         self._last_sr = None
+        self._buffering_delay_samples = 0
+        self._input_converter = self._output_converter = None
 
     def _on_stream_info_updated(
         self,
@@ -135,7 +153,19 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
                 return frame
             if self._last_sr is not None and self._last_sr != sr:
                 self._reset_locked()
-            self._last_sr = sr
+            if self._last_sr is None:
+                native = self._isolator.sample_rate
+                self._input_converter = StreamingResampler(sr, native)
+                self._output_converter = StreamingResampler(native, sr)
+                # A full hop can be followed by an arbitrarily short packet.
+                # Reserve the worst-case deficit once. Padding at every deficit
+                # would move the audio timeline and insert silence mid-word.
+                pending = self._isolator.hop_samples - 1 + self._output_converter.radius
+                self._buffering_delay_samples = (
+                    self._input_converter.radius + (pending * sr + native - 1) // native
+                )
+                self._out_buf = np.zeros(self._buffering_delay_samples, dtype=np.float32)
+                self._last_sr = sr
 
             pcm = np.frombuffer(frame.data, dtype=np.int16)
             if n_ch > 1:
@@ -143,36 +173,22 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
             else:
                 mono = pcm.astype(np.float32) / 32768.0
 
-            x48 = _resample_audio(mono, sr, SAMPLE_RATE) if sr != SAMPLE_RATE else mono
-            if self._in_buf48.size > 0:
-                buf48 = np.concatenate([self._in_buf48, x48])
-            else:
-                buf48 = x48
+            assert self._input_converter is not None and self._output_converter is not None
+            converted = self._input_converter.push(mono)
+            buf = np.concatenate([self._pending, converted])
+            hop = self._isolator.hop_samples
+            end = buf.size // hop * hop
+            self._pending = buf[end:].copy()
+            if end:
+                processed = np.concatenate([
+                    self._isolator.step_10ms(buf[i:i + hop]) for i in range(0, end, hop)
+                ])
+                self._out_buf = np.concatenate([self._out_buf, self._output_converter.push(processed)])
 
-            n_hops = buf48.size // HOP_SAMPLES
-            if n_hops > 0:
-                outs48 = [
-                    self._isolator.step_10ms(buf48[i * HOP_SAMPLES : (i + 1) * HOP_SAMPLES])
-                    for i in range(n_hops)
-                ]
-                self._in_buf48 = buf48[n_hops * HOP_SAMPLES :].copy()
-                y48 = np.concatenate(outs48)
-                y_sr = _resample_audio(y48, SAMPLE_RATE, sr) if sr != SAMPLE_RATE else y48
-                if self._out_buf.size > 0:
-                    self._out_buf = np.concatenate([self._out_buf, y_sr])
-                else:
-                    self._out_buf = y_sr
-            else:
-                self._in_buf48 = buf48.copy()
-
-            if self._out_buf.size >= n_spc:
-                emit = self._out_buf[:n_spc]
-                self._out_buf = self._out_buf[n_spc:].copy()
-            else:
-                # Only happens on initial sub-10ms frames while filling the first 10 ms hop
-                pad = n_spc - self._out_buf.size
-                emit = np.concatenate([np.zeros(pad, dtype=np.float32), self._out_buf])
-                self._out_buf = np.zeros(0, dtype=np.float32)
+            if self._out_buf.size < n_spc:
+                raise RuntimeError("Unexpected packet buffer underrun")
+            emit = self._out_buf[:n_spc]
+            self._out_buf = self._out_buf[n_spc:].copy()
 
         out_i16 = np.clip(np.round(emit * 32768.0), -32768, 32767).astype(np.int16)
         if n_ch > 1:
@@ -194,7 +210,7 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
 
 def BVC(
     *,
-    model: str = "pro",
+    model: str | None = None,
     variant: str | None = None,
     onnx_path: str | Path | None = None,
     device: str = "cpu",
@@ -202,11 +218,14 @@ def BVC(
     suppression_level: float = 100.0,
     enabled: bool = True,
     cuda_graph: bool = True,
+    sample_rate: int | None = None,
+    attenuation_limit_db: float | None = None,
+    input_gain_guard: bool = False,
 ) -> HarmoChronoProcessor:
     """Create a self-hosted HarmoChrono Background Voice Cancellation (BVC) processor.
 
-    Drop-in replacement for LiveKit Cloud `noise_cancellation.BVC()` that runs 100% locally
-    on CPU (`< 9 ms` / 10 ms hop) or NVIDIA GPU (`device="cuda"`).
+    Processes 10 ms hops locally on CPU or NVIDIA GPU (`device="cuda"`).
+    Measure service time and packet buffering separately on the target host.
     """
     return HarmoChronoProcessor(
         model=model,
@@ -217,6 +236,9 @@ def BVC(
         suppression_level=suppression_level,
         enabled=enabled,
         cuda_graph=cuda_graph,
+        sample_rate=sample_rate,
+        attenuation_limit_db=attenuation_limit_db,
+        input_gain_guard=input_gain_guard,
     )
 
 

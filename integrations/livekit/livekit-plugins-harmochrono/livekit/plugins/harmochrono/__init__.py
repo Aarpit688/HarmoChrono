@@ -1,4 +1,4 @@
-"""Self-hosted LiveKit Agents plugin for HarmoChrono 48 kHz real-time Voice Isolation & BVC."""
+"""Self-hosted LiveKit Agents plugin for HarmoChrono 16/48 kHz Voice Isolation & BVC."""
 
 from .processor import BVC, NC, HarmoChronoProcessor, processor
 from .version import __version__

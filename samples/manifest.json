@@ -35,11 +35,11 @@
         "pause_db": -28.2
       },
       "harmochrono_pro_int8": {
-        "ovr": 3.271,
-        "sig": 3.528,
-        "bak": 4.125,
-        "nisqa": 3.974,
-        "pause_db": -32.1
+        "ovr": 2.995,
+        "sig": 3.34,
+        "bak": 3.878,
+        "nisqa": 3.635,
+        "pause_db": -29.2
       }
     }
   },
@@ -79,10 +79,10 @@
         "pause_db": -38.1
       },
       "harmochrono_pro_int8": {
-        "ovr": 3.107,
-        "sig": 3.399,
-        "bak": 4.112,
-        "nisqa": 2.982,
+        "ovr": 2.962,
+        "sig": 3.247,
+        "bak": 4.058,
+        "nisqa": 3.025,
         "pause_db": -45.0
       }
     }
@@ -123,10 +123,10 @@
         "pause_db": -43.0
       },
       "harmochrono_pro_int8": {
-        "ovr": 3.067,
-        "sig": 3.341,
-        "bak": 4.094,
-        "nisqa": 3.111,
+        "ovr": 2.668,
+        "sig": 3.102,
+        "bak": 3.644,
+        "nisqa": 2.996,
         "pause_db": -45.0
       }
     }
@@ -167,11 +167,11 @@
         "pause_db": -39.7
       },
       "harmochrono_pro_int8": {
-        "ovr": 2.915,
-        "sig": 3.194,
-        "bak": 3.958,
-        "nisqa": 3.013,
-        "pause_db": -41.7
+        "ovr": 2.785,
+        "sig": 3.181,
+        "bak": 3.692,
+        "nisqa": 2.49,
+        "pause_db": -38.1
       }
     }
   },
@@ -211,11 +211,11 @@
         "pause_db": -32.9
       },
       "harmochrono_pro_int8": {
-        "ovr": 3.168,
-        "sig": 3.413,
-        "bak": 4.148,
-        "nisqa": 3.473,
-        "pause_db": -45.0
+        "ovr": 3.055,
+        "sig": 3.332,
+        "bak": 4.065,
+        "nisqa": 3.085,
+        "pause_db": -41.3
       }
     }
   },
@@ -255,11 +255,11 @@
         "pause_db": -15.6
       },
       "harmochrono_pro_int8": {
-        "ovr": 3.254,
-        "sig": 3.58,
-        "bak": 4.039,
-        "nisqa": 4.126,
-        "pause_db": -16.1
+        "ovr": 3.092,
+        "sig": 3.502,
+        "bak": 3.837,
+        "nisqa": 3.759,
+        "pause_db": -14.7
       }
     }
   },
@@ -299,11 +299,11 @@
         "pause_db": -9.0
       },
       "harmochrono_pro_int8": {
-        "ovr": 2.727,
-        "sig": 3.414,
-        "bak": 3.297,
-        "nisqa": 3.048,
-        "pause_db": -19.3
+        "ovr": 2.846,
+        "sig": 3.4,
+        "bak": 3.556,
+        "nisqa": 2.586,
+        "pause_db": -15.7
       }
     }
   },
@@ -343,11 +343,11 @@
         "pause_db": -20.2
       },
       "harmochrono_pro_int8": {
-        "ovr": 2.995,
-        "sig": 3.342,
-        "bak": 3.854,
-        "nisqa": 2.823,
-        "pause_db": -23.3
+        "ovr": 3.112,
+        "sig": 3.433,
+        "bak": 3.965,
+        "nisqa": 2.532,
+        "pause_db": -20.4
       }
     }
   }

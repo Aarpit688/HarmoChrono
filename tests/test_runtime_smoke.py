@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,18 @@ from harmochrono.runtime import (
 
 
 def test_zero_pytorch_import() -> None:
-    assert "torch" not in sys.modules, "harmochrono runtime must not import PyTorch!"
+    # Other tests exercise the optional PyTorch exporter in the pytest process.
+    # Start clean so the runtime dependency check is independent of test order.
+    subprocess.run(
+        [sys.executable, "-c", (
+            "import sys\n"
+            "from harmochrono import VoiceIsolator\n"
+            "from harmochrono.runtime import periodic_hann_2048\n"
+            "assert 'torch' not in sys.modules, 'harmochrono runtime must not import PyTorch!'"
+        )],
+        check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
 
 
 def test_exact_ola_perfect_reconstruction() -> None:

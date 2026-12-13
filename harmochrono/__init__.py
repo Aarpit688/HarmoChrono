@@ -1,4 +1,4 @@
-"""HarmoChrono: 48 kHz real-time streaming Voice Isolator (pure ONNXRuntime + NumPy)."""
+"""HarmoChrono: 16/48 kHz streaming voice isolator (pure ONNXRuntime + NumPy)."""
 
 from .runtime import (
     DEFAULT_MODELS,
@@ -8,7 +8,7 @@ from .runtime import (
     VoiceIsolator,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "DEFAULT_MODELS",

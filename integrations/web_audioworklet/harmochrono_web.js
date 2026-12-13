@@ -1,9 +1,9 @@
 /**
  * HarmoChrono Browser Streaming Runtime (100% client-side via onnxruntime-web).
  *
- * Implements the exact 48 kHz causal STFT (N_FFT=2048, HOP=480), float64 RoPE,
+ * Implements the causal 48 or 16 kHz STFT, float64 RoPE,
  * X-SSM + PyGQA causal streaming state carry-over, and OLA synthesis matching
- * the PyTorch & Python ONNX runtimes bit-for-bit.
+ * the PyTorch & Python ONNX runtimes at the configured sample rate.
  *
  * High-speed WebGPU architecture:
  *   - Block-64 FP16 ONNX (`model_block64_fp16.onnx`, 640 ms / WebGPU call):
@@ -22,66 +22,171 @@ export const N_BINS = N_FFT / 2 + 1; // 1025
 export const PAD_LEFT = N_FFT - HOP; // 1568 samples (32.67 ms)
 export const FLUSH_FRAMES = 4;
 
-// Precomputed radix-2 Cooley-Tukey bit-reversal & twiddle tables for N_FFT=2048
-const _BIT_REV = new Uint16Array(N_FFT);
-const _COS_TBL = new Float64Array(N_FFT / 2);
-const _SIN_TBL = new Float64Array(N_FFT / 2);
-(function initFFT() {
-  const bits = Math.log2(N_FFT);
-  for (let i = 0; i < N_FFT; i++) {
-    let x = i;
-    let r = 0;
-    for (let b = 0; b < bits; b++) {
-      r = (r << 1) | (x & 1);
-      x >>= 1;
-    }
-    _BIT_REV[i] = r;
+// Each stream owns its scratch buffers. Both transforms are unscaled in the
+// forward direction. The inverse scales the result by 1/N.
+function radix2(n) {
+  const reverse = new Uint16Array(n);
+  const cos = new Float64Array(n / 2);
+  const sin = new Float64Array(n / 2);
+  for (let i = 0; i < n; i++) {
+    reverse[i] = (reverse[i >> 1] >> 1) | ((i & 1) * (n >> 1));
   }
-  for (let i = 0; i < N_FFT / 2; i++) {
-    const a = (-2.0 * Math.PI * i) / N_FFT;
-    _COS_TBL[i] = Math.cos(a);
-    _SIN_TBL[i] = Math.sin(a);
+  for (let i = 0; i < n / 2; i++) {
+    cos[i] = Math.cos(-2 * Math.PI * i / n);
+    sin[i] = Math.sin(-2 * Math.PI * i / n);
   }
-})();
-
-function fft2048(re, im, inverse = false) {
-  for (let i = 0; i < N_FFT; i++) {
-    const j = _BIT_REV[i];
-    if (j > i) {
-      const tr = re[i]; re[i] = re[j]; re[j] = tr;
-      const ti = im[i]; im[i] = im[j]; im[j] = ti;
-    }
-  }
-  const sign = inverse ? -1.0 : 1.0;
-  for (let size = 2; size <= N_FFT; size <<= 1) {
-    const half = size >> 1;
-    const step = N_FFT / size;
-    for (let i = 0; i < N_FFT; i += size) {
-      for (let k = 0; k < half; k++) {
-        const idx = k * step;
-        const wr = _COS_TBL[idx];
-        const wi = sign * _SIN_TBL[idx];
-        const uRe = re[i + k];
-        const uIm = im[i + k];
-        const vRe = re[i + k + half] * wr - im[i + k + half] * wi;
-        const vIm = re[i + k + half] * wi + im[i + k + half] * wr;
-        re[i + k] = uRe + vRe;
-        im[i + k] = uIm + vIm;
-        re[i + k + half] = uRe - vRe;
-        im[i + k + half] = uIm - vIm;
+  return (re, im, inverse = false) => {
+    const sign = inverse ? -1 : 1;
+    for (let i = 0; i < n; i++) {
+      const j = reverse[i];
+      if (j > i) {
+        const tr = re[i], ti = im[i];
+        re[i] = re[j]; im[i] = im[j];
+        re[j] = tr; im[j] = ti;
       }
     }
-  }
-  if (inverse) {
-    const invN = 1.0 / N_FFT;
-    for (let i = 0; i < N_FFT; i++) {
-      re[i] *= invN;
-      im[i] *= invN;
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1;
+      for (let i = 0; i < n; i += size) {
+        for (let k = 0; k < half; k++) {
+          const idx = k * (n / size);
+          const wr = cos[idx], wi = sign * sin[idx];
+          const a = i + k, b = a + half;
+          const vr = re[b] * wr - im[b] * wi;
+          const vi = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - vr; im[b] = im[a] - vi;
+          re[a] += vr; im[a] += vi;
+        }
+      }
     }
-  }
+    if (inverse) {
+      for (let i = 0; i < n; i++) {
+        re[i] /= n; im[i] /= n;
+      }
+    }
+  };
 }
 
-function periodicHann2048() {
+export function createFFT(n) {
+  if (n === 2048) return radix2(n);
+  if (n !== 640) throw new RangeError("Expected a 640 or 2048 point FFT");
+  const fft128 = radix2(128);
+  const real = Array.from({ length: 5 }, () => new Float64Array(128));
+  const imag = Array.from({ length: 5 }, () => new Float64Array(128));
+  const cos = new Float64Array(n);
+  const sin = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    cos[k] = Math.cos(-2 * Math.PI * k / n);
+    sin[k] = Math.sin(-2 * Math.PI * k / n);
+  }
+  // x[5m + r] yields five radix-2 transforms. Sum their phases at k mod 128.
+  return (re, im, inverse = false) => {
+    for (let r = 0; r < 5; r++) {
+      for (let m = 0; m < 128; m++) {
+        real[r][m] = re[5 * m + r];
+        imag[r][m] = im[5 * m + r];
+      }
+      fft128(real[r], imag[r], inverse);
+    }
+    for (let k = 0; k < n; k++) {
+      const j = k & 127;
+      let a = real[0][j], b = imag[0][j];
+      for (let r = 1; r < 5; r++) {
+        const i = (k * r) % n;
+        const wr = cos[i], wi = inverse ? -sin[i] : sin[i];
+        a += wr * real[r][j] - wi * imag[r][j];
+        b += wi * real[r][j] + wr * imag[r][j];
+      }
+      re[k] = inverse ? a / 5 : a;
+      im[k] = inverse ? b / 5 : b;
+    }
+  };
+}
+
+// ORT Web does not expose the custom metadata map in all supported builds.
+// Read ModelProto.metadata_props (field 14), skipping all tensor and graph data.
+export function audioMetadata(bytes) {
+  const meta = Object.create(null);
+  let pos = 0;
+  const varint = (end) => {
+    let value = 0;
+    for (let shift = 0; shift < 64 && pos < end; shift += 7) {
+      const v = bytes[pos++];
+      value += (v & 127) * 2 ** shift;
+      if (!(v & 128)) return value;
+    }
+    throw new Error("Invalid ONNX metadata length");
+  };
+  function fields(end, onBytes) {
+    while (pos < end) {
+      const key = varint(end);
+      switch (key & 7) {
+        case 0: varint(end); break;
+        case 1: pos += 8; break;
+        case 5: pos += 4; break;
+        case 2: {
+          const size = varint(end);
+          const stop = pos + size;
+          if (stop > end) throw new Error("Truncated ONNX field");
+          onBytes(key >>> 3, stop);
+          pos = stop;
+          break;
+        }
+        default: throw new Error("Invalid ONNX wire type");
+      }
+      if (pos > end) throw new Error("Truncated ONNX field");
+    }
+  }
+  const decoder = new TextDecoder();
+  fields(bytes.length, (number, end) => {
+    if (number !== 14) return;
+    let name, value;
+    fields(end, (field, stop) => {
+      if (field === 1) name = decoder.decode(bytes.subarray(pos, stop));
+      if (field === 2) value = decoder.decode(bytes.subarray(pos, stop));
+    });
+    if (name && value !== undefined) {
+      if (Object.hasOwn(meta, name)) throw new Error("Duplicate ONNX metadata");
+      meta[name] = value;
+    }
+  });
+  return meta;
+}
+
+function streamGeometry(meta, arch, graph, block, shape) {
+  const source = graph || {};
+  const required = ["sample_rate", "n_fft", "hop_length", "n_bands", "lookahead_frames", "block_frames"];
+  const stamped = required.slice(0, 4).some(k => source[k] != null);
+  if (stamped && !required.every(k => source[k] != null)) throw new Error("Incomplete ONNX audio metadata");
+  const rate = Number(source.sample_rate ?? meta.sample_rate ?? arch.sample_rate ?? SAMPLE_RATE);
+  if (![16000, 48000].includes(rate)) throw new Error("Unsupported model rate");
+  if (rate === 16000 && !stamped && !required.slice(0, 5).every(k => meta[k] != null)) {
+    throw new Error("16 kHz requires explicit model metadata");
+  }
+  const n = rate === 16000 ? 640 : 2048;
+  const hop = rate / 100;
+  const bands = rate === 16000 ? 30 : 46;
+  const bins = n / 2 + 1;
+  const la = Number(source.lookahead_frames ?? meta.lookahead_frames ?? arch.lookahead_frames ?? 2);
+  const count = Number(shape?.[1] ?? source.block_frames ?? meta.block_frames ?? (block ? 64 : 1));
+  if (!Number.isInteger(la) || la < 0 || la > 8 || !Number.isInteger(count) ||
+      count < 1 || block !== (count > 1)) throw new Error("Invalid block size or lookahead");
+  const expected = { sample_rate: rate, n_fft: n, hop_length: hop, n_bins: bins,
+                     n_bands: bands, lookahead_frames: la, block_frames: count };
+  for (const obj of [meta, arch, source]) {
+    for (const [name, value] of Object.entries(expected)) {
+      if (obj[name] != null && Number(obj[name]) !== value) throw new Error("Inconsistent " + name);
+    }
+  }
+  if (shape && shape.join(",") !== [1, count, bins, 2].join(",")) {
+    throw new Error("Inconsistent audio shape");
+  }
+  return Object.freeze({sampleRate: rate, nFFT: n, nBins: bins, hop, nBands: bands,
+    lookahead: la, blockF: count, padLeft: n - hop, flushFrames: Math.ceil((n - hop) / hop),
+    algorithmicDelaySamples: n - hop + la * hop});
+}
+
+function periodicHann(N_FFT) {
   const w = new Float32Array(N_FFT);
   for (let n = 0; n < N_FFT; n++) {
     w[n] = 0.5 - 0.5 * Math.cos((2.0 * Math.PI * n) / N_FFT);
@@ -89,7 +194,8 @@ function periodicHann2048() {
   return w;
 }
 
-function exactOlaInvEnv(win) {
+function exactOlaInvEnv(win, HOP) {
+  const N_FFT = win.length;
   const env = new Float64Array(HOP);
   for (let k = 0; k < Math.ceil(N_FFT / HOP); k++) {
     const s = k * HOP;
@@ -141,11 +247,9 @@ export async function detectWebGPUCapabilities() {
 }
 
 export class HarmoChronoWeb {
-  constructor(session, ort, meta = {}) {
+  constructor(session, ort, meta = {}, graph = {}) {
     this.sess = session;
     this.ort = ort;
-    this.win = periodicHann2048();
-    this.invEnv = exactOlaInvEnv(this.win);
     this.wet = 1.0;
 
     // Normalize session.inputMetadata (Array in ORT Web >=1.18, Object in older builds)
@@ -178,11 +282,26 @@ export class HarmoChronoWeb {
       return fallback;
     };
 
-    const arch =
-      meta.arch_config ||
-      (this.nLayers === 8 ? meta.models?.pro?.arch_config : meta.models?.base?.arch_config) ||
-      {};
-    const K = 46;
+    const rate = Number(graph.sample_rate ?? meta.sample_rate ?? SAMPLE_RATE);
+    const preset = (this.nLayers === 8 ? "pro" : "base") + (rate === 16000 ? "_16k" : "");
+    const config = meta.models?.[preset] || meta;
+    const arch = config.arch_config || {};
+    const shape = getShape("x_in_ri", null);
+    this.geometry = streamGeometry(config, arch, graph, this.isBlockStateCarry, shape);
+    Object.assign(this, this.geometry);
+    const {nFFT: N_FFT, nBins: N_BINS, hop: HOP, padLeft: PAD_LEFT, nBands: K} = this;
+    const applyShape = getShape("x_apply_ri", null);
+    if (applyShape && applyShape.join(",") !== [1, this.blockF, N_BINS, 2].join(",")) {
+      throw new Error("Inconsistent apply spectrum");
+    }
+    for (const name of names) {
+      if (/^(conv|ssm|k_cache|v_cache)_/.test(name) && getShape(name, [K])[0] !== K) {
+        throw new Error("Unexpected band count in " + name);
+      }
+    }
+    this._fft = createFFT(N_FFT);
+    this.win = periodicHann(N_FFT);
+    this.invEnv = exactOlaInvEnv(this.win, HOP);
     const C = arch.ssm_inner || (this.nLayers === 8 ? 480 : 384);
     const N = arch.ssm_state || (this.nLayers === 8 ? 8 : 4);
     const Hkv = arch.num_kv_heads || 2;
@@ -191,9 +310,6 @@ export class HarmoChronoWeb {
       arch.attn_windows ||
       (this.nLayers === 8 ? [0, 0, 64, 0, 160, 0, 256, 0] : [0, 0, 48, 0, 192, 0])
     ).filter((w) => w > 0);
-
-    const xInShape = getShape("x_in_ri", [1, this.isBlockStateCarry ? 64 : 1, N_BINS, 2]);
-    this.blockF = xInShape[1];
 
     this.convShape = getShape("conv_0", [K, C, (arch.ssm_conv || 4) - 1]);
     this.ssmShape = getShape("ssm_0", [K, C, N]);
@@ -210,7 +326,6 @@ export class HarmoChronoWeb {
       this.wPasts.push(ks[2]);
     }
     this.halfHd = getShape("rope_cos", [this.blockF, hd / 2])[1];
-    this.lookahead = Number(arch.lookahead_frames ?? meta.lookahead_frames ?? 2);
     this.invFreq = new Float64Array(this.halfHd);
     for (let i = 0; i < this.halfHd; i++) {
       this.invFreq[i] = Math.pow(10000.0, -i / this.halfHd);
@@ -311,13 +426,17 @@ export class HarmoChronoWeb {
           : 1;
     }
 
-    const caps = await detectWebGPUCapabilities();
     const isUrl = typeof onnxUrlOrBytes === "string";
     const lowerUrl = isUrl ? onnxUrlOrBytes.toLowerCase() : "";
-    const isQuantInt = lowerUrl.includes("int8") || lowerUrl.includes("int4");
+    const urlBytes = !isUrl && onnxUrlOrBytes instanceof ArrayBuffer
+      ? new Uint8Array(onnxUrlOrBytes) : onnxUrlOrBytes;
+    const isQuantInt = isUrl ? /int[48]/.test(lowerUrl)
+      : bytesContainAscii(urlBytes, "MatMulInteger") || bytesContainAscii(urlBytes, "MatMulNBits");
+    const useGPU = forceProvider === "webgpu" || (!forceProvider && preferWebGPU && !isQuantInt);
+    const caps = useGPU ? await detectWebGPUCapabilities() : { webgpu: false, shaderF16: false };
     const isBlockModel = isUrl
       ? lowerUrl.includes("block")
-      : bytesContainAscii(onnxUrlOrBytes, "out_k_cache_0");
+      : bytesContainAscii(urlBytes, "out_k_cache_0");
 
     // Critical routing:
     //   - FP16 / FP32 ONNX -> pure WebGPU EP (zero INT8 CPU fallback ping-pong)
@@ -335,6 +454,14 @@ export class HarmoChronoWeb {
       chosenProvider = "wasm";
     }
 
+    if (isUrl) {
+      const res = await fetch(targetSource);
+      if (!res.ok) throw new Error("ONNX download failed (" + res.status + ")");
+      targetSource = new Uint8Array(await res.arrayBuffer());
+    } else {
+      targetSource = urlBytes;
+    }
+    const graph = audioMetadata(targetSource);
     // Helper: create session + run 1-time warmup so shader compile & gpu-buffer carry are verified up-front
     const buildAndWarmup = async (provider, useGpuBufferOutputs) => {
       const opts = {
@@ -352,7 +479,13 @@ export class HarmoChronoWeb {
         onStatus(`Initializing ${tag} session...`);
       }
       const session = await ort.InferenceSession.create(targetSource, opts);
-      const inst = new HarmoChronoWeb(session, ort, meta);
+      let inst;
+      try {
+        inst = new HarmoChronoWeb(session, ort, meta, graph);
+      } catch (error) {
+        await session.release?.();
+        throw error;
+      }
       inst.activeProvider = provider;
       inst.gpuResidentState = provider === "webgpu" && useGpuBufferOutputs && inst.isBlockStateCarry;
       inst.wasmThreads = ort.env?.wasm?.numThreads || 1;
@@ -364,14 +497,14 @@ export class HarmoChronoWeb {
         );
       }
       if (inst.isBlockStateCarry) {
-        const dummyBlock = new Float32Array(inst.blockF * HOP);
+        const dummyBlock = new Float32Array(inst.blockF * inst.hop);
         await inst.stepBlock(dummyBlock);
         // Run a 2nd tiny pass during warmup to verify GPU-to-GPU state carry-over & recycle!
         if (inst.gpuResidentState) {
           await inst.stepBlock(dummyBlock);
         }
       } else {
-        const dummy = new Float32Array(HOP);
+        const dummy = new Float32Array(inst.hop);
         await inst.step10ms(dummy);
         await inst.step10ms(dummy);
       }
@@ -400,6 +533,11 @@ export class HarmoChronoWeb {
     }
 
     return await buildAndWarmup("wasm", false);
+  }
+
+  async close() {
+    this._disposeGpuStates();
+    await this.sess.release?.();
   }
 
   _disposeGpuStates() {
@@ -437,17 +575,21 @@ export class HarmoChronoWeb {
   }
 
   /**
-   * Process one causal block (`blockF * 480` samples = 640 ms for Block-64) in a SINGLE
+   * Process one causal block (`blockF * hop` samples = 640 ms for Block-64) in a SINGLE
    * ONNX Runtime WebGPU/WASM call with zero-copy on-GPU state carry-over.
    */
   async stepBlock(blockSamples) {
+    const { nFFT: N_FFT, nBins: N_BINS, hop: HOP, padLeft: PAD_LEFT } = this;
+    if (!this.isBlockStateCarry || blockSamples.length !== this.blockF * HOP) {
+      throw new Error("Expected one complete native-rate block");
+    }
     const B = this.blockF;
     const binStride = N_BINS * 2;
     const twoPi = 2.0 * Math.PI;
 
     for (let f = 0; f < B; f++) {
       const hopStart = f * HOP;
-      // 1. Causal 2048-point STFT
+      // 1. Causal STFT
       for (let i = 0; i < PAD_LEFT; i++) {
         this._fftRe[i] = this.cHist[i] * this.win[i];
         this._fftIm[i] = 0.0;
@@ -463,7 +605,7 @@ export class HarmoChronoWeb {
         const idx = hopStart + i;
         this.cHist[PAD_LEFT - HOP + i] = idx < blockSamples.length ? blockSamples[idx] : 0.0;
       }
-      fft2048(this._fftRe, this._fftIm, false);
+      this._fft(this._fftRe, this._fftIm, false);
 
       const xOff = f * binStride;
       const xCopy = new Float32Array(binStride);
@@ -546,7 +688,7 @@ export class HarmoChronoWeb {
         this._fftRe[N_FFT - b] = dr;
         this._fftIm[N_FFT - b] = -di;
       }
-      fft2048(this._fftRe, this._fftIm, true);
+      this._fft(this._fftRe, this._fftIm, true);
       for (let i = 0; i < N_FFT; i++) {
         this.olaDelta[i] += this._fftRe[i] * this.win[i];
       }
@@ -567,22 +709,24 @@ export class HarmoChronoWeb {
   /**
    * Process one 10 ms hop (480 samples) using a 1-frame ring-buffer ONNX model (`model_int8.onnx` / `model_fp16.onnx`).
    */
-  async step10ms(frame480) {
-    // 1. Causal 2048-point STFT
+  async step10ms(frame) {
+    const { nFFT: N_FFT, nBins: N_BINS, hop: HOP, padLeft: PAD_LEFT } = this;
+    if (this.isBlockStateCarry || frame.length > HOP) throw new Error("Expected a 10 ms step");
+    // 1. Causal STFT
     for (let i = 0; i < PAD_LEFT; i++) {
       this._fftRe[i] = this.cHist[i] * this.win[i];
       this._fftIm[i] = 0.0;
     }
     for (let i = 0; i < HOP; i++) {
-      const s = i < frame480.length ? frame480[i] : 0.0;
+      const s = i < frame.length ? frame[i] : 0.0;
       this._fftRe[PAD_LEFT + i] = s * this.win[PAD_LEFT + i];
       this._fftIm[PAD_LEFT + i] = 0.0;
     }
     this.cHist.copyWithin(0, HOP);
     for (let i = 0; i < HOP; i++) {
-      this.cHist[PAD_LEFT - HOP + i] = i < frame480.length ? frame480[i] : 0.0;
+      this.cHist[PAD_LEFT - HOP + i] = i < frame.length ? frame[i] : 0.0;
     }
-    fft2048(this._fftRe, this._fftIm, false);
+    this._fft(this._fftRe, this._fftIm, false);
 
     const xCopy = new Float32Array(N_BINS * 2);
     for (let b = 0; b < N_BINS; b++) {
@@ -597,7 +741,7 @@ export class HarmoChronoWeb {
     // Raw alignment FIFO
     this.rawFifo.copyWithin(0, HOP);
     for (let i = 0; i < HOP; i++) {
-      this.rawFifo[this.rawFifo.length - HOP + i] = i < frame480.length ? frame480[i] : 0.0;
+      this.rawFifo[this.rawFifo.length - HOP + i] = i < frame.length ? frame[i] : 0.0;
     }
     this._rawAligned.set(this.rawFifo.subarray(0, HOP));
 
@@ -678,7 +822,7 @@ export class HarmoChronoWeb {
 
     if (!emit) return this._zeroHop;
 
-    fft2048(this._fftRe, this._fftIm, true);
+    this._fft(this._fftRe, this._fftIm, true);
     for (let i = 0; i < N_FFT; i++) {
       this.olaDelta[i] += this._fftRe[i] * this.win[i];
     }
@@ -692,20 +836,21 @@ export class HarmoChronoWeb {
     return out;
   }
 
-  async processBuffer(wav48k, onProgress = null) {
+  async processBuffer(samples, onProgress = null) {
+    const { sampleRate: SAMPLE_RATE, hop: HOP, flushFrames: FLUSH_FRAMES } = this;
     this.reset();
-    const origLen = wav48k.length;
+    const origLen = samples.length;
     const audioSec = origLen / SAMPLE_RATE;
     const padRem = (HOP - (origLen % HOP)) % HOP;
     const minFrames = (origLen + padRem) / HOP + FLUSH_FRAMES + this.lookahead;
-    const delay = PAD_LEFT + this.lookahead * HOP;
+    const delay = this.algorithmicDelaySamples;
 
     if (this.isBlockStateCarry) {
       const B = this.blockF;
       const nBlocks = Math.ceil(minFrames / B);
       const totalFrames = nBlocks * B;
       const xp = new Float32Array(totalFrames * HOP);
-      xp.set(wav48k);
+      xp.set(samples);
       const yAll = new Float32Array(totalFrames * HOP);
       const t0 = performance.now();
       for (let b = 0; b < nBlocks; b++) {
@@ -734,7 +879,7 @@ export class HarmoChronoWeb {
 
     const totalLen = minFrames * HOP;
     const xp = new Float32Array(totalLen);
-    xp.set(wav48k);
+    xp.set(samples);
     const yAll = new Float32Array(totalLen);
     const t0 = performance.now();
     for (let f = 0; f < minFrames; f++) {

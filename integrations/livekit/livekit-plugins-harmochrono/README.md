@@ -1,61 +1,40 @@
-# `livekit-plugins-harmochrono`
+# HarmoChrono for LiveKit Agents
 
-Self-hosted **48 kHz real-time Voice Isolation & Background Voice Cancellation (BVC)** plugin for [LiveKit Agents](https://github.com/livekit/agents), powered by **[HarmoChrono](https://github.com/vovanphuc/HarmoChrono)**.
-
-Drop-in replacement for cloud-only noise cancellation (`livekit-plugins-noise-cancellation`) — runs **100% locally on CPU (`5.68–8.81 ms` per 10 ms frame, zero PyTorch)** or **NVIDIA CUDA (`IOBinding` + CUDA Graphs)**, suppressing both background noise and competing human speakers (babble) before VAD / Turn Detection / STT.
-
-## Installation
+This development build processes audio locally and returns one frame per input frame. Install the SDK and plugin from the same checkout. Use a step model with 10 ms hops. The processor rejects block models.
 
 ```bash
-# CPU (Linux / macOS / Windows — <9 ms real-time on 4 CPU threads)
-pip install livekit-plugins-harmochrono
-
-# Optional: NVIDIA GPU acceleration (CUDA IOBinding + CUDA Graphs)
-pip install "livekit-plugins-harmochrono[gpu]"
-
-# Optional: scipy polyphase resampling (for 16 kHz / 24 kHz LiveKit rooms)
-pip install "livekit-plugins-harmochrono[resample]"
+# From the project root
+python -m pip install . ./integrations/livekit/livekit-plugins-harmochrono
 ```
 
-## Quick Start (LiveKit Agents)
+## Configure the stream
 
 ```python
-from livekit.agents import AgentSession, room_io
 from livekit.plugins import harmochrono
 
-await session.start(
-    agent=my_agent,
-    room=ctx.room,
-    room_input_options=room_io.RoomInputOptions(
-        # Drop-in self-hosted BVC (Pro 22.6M INT8, 8.81 ms CPU, 24.7 MB state RAM)
-        noise_cancellation=harmochrono.BVC(),
-    ),
+# Use a local, metadata-stamped native model.
+processor = harmochrono.BVC(
+    onnx_path="/path/to/step/model_int8.onnx",
+    sample_rate=16000,
+    device="cpu",
+    threads=4,
+    suppression_level=100,
 )
 ```
 
-### Presets & Options
+With no arguments, `BVC()` keeps the Pro 48 kHz default. Setting `sample_rate=16000` asks the model repository for `pro_16k`. Supply a local file if the repository lacks that preset. An explicit model such as `model="base"` overrides rate-based selection. An explicit `onnx_path` takes priority over both.
 
-```python
-# Ultra-light Base model (12.5M, 15.5 MB INT8, 5.68 ms CPU, 10.0 MB state RAM)
-nc = harmochrono.BVC(model="base", variant="int8", threads=4)
+The stream accepts mono and multichannel frames, downmixes to mono and returns that sound on each original channel. At a rate change, the processor resets the resampler and isolation state. Use one instance per stream and call `reset()` between calls.
 
-# NVIDIA GPU (Ubuntu / Windows): FP16 + zero-copy VRAM IOBinding + CUDA Graphs
-nc = harmochrono.BVC(model="pro", variant="fp16", device="cuda")
+## Timing and controls
 
-# 100% offline with a local ONNX file
-nc = harmochrono.BVC(onnx_path="/path/to/pro/model_int8.onnx", threads=4)
-
-# Toggle bypass live at runtime
-nc.enabled = False
-```
-
-## Highlights
-
-- **Strict `livekit.rtc.FrameProcessor[rtc.AudioFrame]` implementation:** Native 1-in-1-out frame processing for `8 / 16 / 24 / 48 kHz`, mono or stereo, any frame size (`10 / 20 / 50 ms`).
-- **True Background Voice Cancellation (Babble + Noise + Reverb):** Cuts competing-speaker LibriSpeech Babble WER to `34.51%` while preserving fullband 48 kHz speech clarity.
-- **Zero Cloud Lock-In:** Works identically on self-hosted LiveKit servers and LiveKit Cloud.
+- Read `processor.isolator.algorithmic_delay_ms` for the model delay.
+- After the first packet, `processor.buffering_delay_samples` reports a fixed delay at the transport rate. It covers the input and output filter history and up to one further hop for irregular packet lengths. The delay is 159 samples for a native 16 kHz stream and 479 samples for native 48 kHz.
+- Add the input packet arrival time and actual processing time to estimate when a caller hears the output. Benchmark on the intended CPU.
+- `input_gain_guard` defaults to `False`. When enabled it uses previous hops to adjust input level and compensates that gain at the output. `attenuation_limit_db` defaults to `None` and limits the wet mix when set. More dry audio can also let a second speaker through.
+- The model uses acoustic cues to select foreground speech. It cannot authenticate a speaker or guarantee that a particular voice is retained.
 
 ## Licenses
 
-- Plugin & runtime code: **Apache-2.0**
-- Pretrained HarmoChrono weights (`VoVanPhuc/HarmoChrono`): **CC-BY-NC-SA-4.0** (research / non-commercial; contact authors for commercial licensing).
+- Plugin and runtime code use **Apache-2.0**
+- Pretrained HarmoChrono weights (`VoVanPhuc/HarmoChrono`) use **CC-BY-NC-SA-4.0** (research / non-commercial. Contact authors for commercial licensing).
