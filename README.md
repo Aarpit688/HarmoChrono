@@ -234,6 +234,9 @@ All evaluation sets are **100% disjoint** from training and DEV splits (`VoiceBa
 - **Source Code, Architecture, Runtime & Integrations:** [Apache License 2.0](LICENSE)
 - **Pre-trained Research Checkpoints:** [CC-BY-NC-SA-4.0](WEIGHTS_LICENSE.md) *(due to non-commercial / share-alike EARS, ESC-50, and DEMAND training splits; full dataset and third-party attributions are documented in `WEIGHTS_LICENSE.md`)*.
 
+> [!NOTE]
+> 🚀 **Commercial Use Roadmap** — For the next release, we aim to retrain HarmoChrono from scratch using only commercially permissible datasets, with the goal of making the new model weights available for both personal and commercial use.
+
 ## 🙏 Acknowledgements
 
 HarmoChrono's streaming band-split architecture and evaluation protocol build on ideas from the broader speech enhancement and sequence-modeling community, including **BSRNN** (Yu et al.), **BS-RoFormer** (Lu et al.), **Mamba / Structured State-Space Models** (Gu & Dao), and the **Inworld Voice Isolator** / VIBE benchmark. Thanks also to the maintainers of the **DNS Challenge**, **EARS**, **LibriSpeech**, **ONNX Runtime**, **LiveKit Agents**, and **Pipecat** ecosystems.
