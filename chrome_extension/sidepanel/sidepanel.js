@@ -10,7 +10,7 @@
  *   - 1-Click Local Dev Model Server sync + manual Reset State icon button
  */
 
-import { CAMPP_SPEAKER_ENCODER, MODEL_CATALOG, getModelEntry, getModelsByMode } from "../models/model_registry.js";
+import { CAMPP_SPEAKER_ENCODER, MODEL_CATALOG, getModelEntry, getModelsByMode, isCurrentWeight } from "../models/model_registry.js";
 import {
   clearAllCachedModels,
   deleteCachedModel,
@@ -392,7 +392,7 @@ function populateSePresets() {
 
 async function refreshCacheList() {
   const items = await listCachedModels();
-  cachedMap = new Map(items.map((it) => [it.id, it]));
+  cachedMap = new Map(items.filter(isCurrentWeight).map((it) => [it.id, it]));
   renderModelDrawer();
   renderCacheBadges();
 }

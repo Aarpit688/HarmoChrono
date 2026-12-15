@@ -1186,7 +1186,7 @@ class HarmoChronoStepONNX(nn.Module):
 
 def _stamp_onnx(gm: onnx.ModelProto, core: HarmoChrono, dst: Path, block_frames: int = 1) -> None:
     gm.producer_name = "harmochrono"
-    gm.producer_version = "1.1.0"
+    gm.producer_version = "1.2.0"
     gm.doc_string = ""
     gm.metadata_props.clear()
     for k, v in [
@@ -1357,30 +1357,16 @@ def _cast_selected_inits_fp16(src_path: Path, dst_path: Path, min_elems: int = 1
 
 def _half_graph(graph):
     from onnxruntime.transformers.float16 import convert_float_to_float16
-    fp32_ops = {"Softmax", "Sqrt", "Pow", "ReduceMean", "ReduceSum", "Exp", "Softplus"}
-    protected = {
-        node.name for node in graph.graph.node
-        if "/encoder/buckets" in node.name and node.op_type != "MatMul"
-    }
-    # An unnormalized FFT coefficient can exceed 256. Its square then exceeds
-    # FP16's finite range, even for valid, unclipped PCM. Keep the entire
-    # real² + imaginary² + epsilon path in FP32 through the square root.
-    energy = set()
-    for node in graph.graph.node:
-        if node.op_type == "Pow":
-            energy.update(node.output)
-        elif node.op_type == "Add" and any(name in energy for name in node.input):
-            protected.add(node.name)
-            energy.update(node.output)
-
-    # ORT inserts a pair of casts even between consecutive protected ops.
-    # Retain their original FP32 edges and let FP16 consumers use the casts.
-    kept = [n for n in graph.graph.node if n.op_type in fp32_ops or n.name in protected]
+    # Keep MatMul weights and GEMM in FP16 (~2x smaller & fast on shader-f16),
+    # while keeping BandSplit, SSM scans, exclusive_proj, norms and masks in FP32
+    # so loud unnormalized STFT bins (>256, x^2 > 65504) can never overflow FP16.
+    fp32_ops = {node.op_type for node in graph.graph.node} - {"MatMul"}
+    kept = [n for n in graph.graph.node if n.op_type in fp32_ops]
     outputs = {v: (n.name, i) for n in kept for i, v in enumerate(n.output) if v}
     fp32_edges = [(n.name, i, *outputs[v]) for n in kept for i, v in enumerate(n.input) if v in outputs]
     half = convert_float_to_float16(
         onnx.shape_inference.infer_shapes(graph), keep_io_types=True,
-        op_block_list=sorted(fp32_ops), node_block_list=sorted(protected),
+        op_block_list=sorted(fp32_ops),
     )
     by_name = {n.name: n for n in half.graph.node}
     for consumer, index, producer, slot in fp32_edges:

@@ -23,6 +23,7 @@ import {
 } from "../audio/tse_web.js";
 import { StatefulResampler } from "../audio/resampler.js";
 import { getCachedModel } from "../models/model_manager.js";
+import { isCurrentWeight } from "../models/model_registry.js";
 
 ort.env.wasm.wasmPaths = new URL("../vendor/ort/", import.meta.url).href;
 
@@ -191,7 +192,7 @@ async function loadModel({ modelId, spec, bytes = null, precisionOverride = null
   let precision = precisionOverride || "fp32";
   if (!modelBytes) {
     const cached = await getCachedModel(modelId);
-    if (!cached || !cached.bytes) {
+    if (!isCurrentWeight(cached) || !cached.bytes) {
       throw new Error(`Model "${modelId}" is not cached locally yet. Import or download it first.`);
     }
     modelBytes = new Uint8Array(cached.bytes);

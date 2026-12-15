@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "livekit-plugins-harmochrono"
-version = "1.1.0"
+version = "1.2.0"
 description = "Local streaming voice isolation for LiveKit Agents at 16 or 48 kHz"
 readme = "README.md"
 license = "Apache-2.0"
@@ -35,13 +35,13 @@ classifiers = [
   "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-  "harmochrono>=1.1.0",
+  "harmochrono>=1.2.0",
   "livekit>=1.0.0",
   "numpy>=1.24.0",
 ]
 
 [project.optional-dependencies]
-gpu = ["harmochrono[gpu]>=1.1.0"]
+gpu = ["harmochrono[gpu]>=1.2.0"]
 resample = ["scipy>=1.10.0"]
 
 [project.urls]

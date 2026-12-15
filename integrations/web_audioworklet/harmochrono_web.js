@@ -435,7 +435,7 @@ export class HarmoChronoWeb {
     const useGPU = forceProvider === "webgpu" || (!forceProvider && preferWebGPU && !isQuantInt);
     const caps = useGPU ? await detectWebGPUCapabilities() : { webgpu: false, shaderF16: false };
     const isBlockModel = isUrl
-      ? lowerUrl.includes("block")
+      ? /block|wgpu_b\d+/.test(lowerUrl)
       : bytesContainAscii(urlBytes, "out_k_cache_0");
 
     // Critical routing:
@@ -460,6 +460,10 @@ export class HarmoChronoWeb {
       targetSource = new Uint8Array(await res.arrayBuffer());
     } else {
       targetSource = urlBytes;
+    }
+    if (isUrl && meta.models) {
+      const selected = onnxUrlOrBytes.split("/").at(-2);
+      meta = meta.models[selected] || meta;
     }
     const graph = audioMetadata(targetSource);
     // Helper: create session + run 1-time warmup so shader compile & gpu-buffer carry are verified up-front

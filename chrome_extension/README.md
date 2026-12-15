@@ -1,8 +1,10 @@
-# HarmoChrono Studio v1.0.0 for Chrome
+# HarmoChrono Studio v1.1.0 for Chrome
 
 > Clean voices. Isolate speakers. Separate music. All in real time, right in your browser.
 
 100% on-device Chrome Manifest V3 extension powered by bundled `onnxruntime-web@1.22.0` (WebGPU zero-copy GPU-resident state + WASM SIMD) and `AudioWorklet`. Zero audio bytes or voiceprints ever leave your browser. See [PRIVACY.md](./PRIVACY.md).
+
+Voice Clean also offers Pro 48 kHz B8. Base 16 kHz remains the default for live capture. Check the device benchmark before using Pro on a call. Updated FP16 graphs download on the next load of each affected preset.
 
 ## Install from source
 
@@ -14,7 +16,7 @@ npm ci
 npm run sync-ort
 ```
 
-If you already have the packaged ZIP, extract it and use the extracted folder in step 3. Studio v1.0.0 uses [HarmoChrono v1.2 weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/ec6bfd3a121a8869eebb41ed5497626d6cca96ad).
+If you already have the packaged ZIP, extract it and use the extracted folder in step 3. Studio v1.1.0 uses [HarmoChrono v1.2 weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b).
 
 1. Open `chrome://extensions` in Google Chrome.
 2. Enable **Developer mode** (top right).
@@ -24,7 +26,7 @@ If you already have the packaged ZIP, extract it and use the extracted folder in
 6. Choose **Clean**, **Split** or **Lock** and download the selected model. Subsequent loads use the local cache. The switch in the console controls processing on the captured tab. **Stop capture** ends the session.
 7. In **Lock**, choose a speaker sample, listen back and select **Lock voice**. **Clean all** works without a voice sample. In **Files**, open your own audio to preview it, then choose a model and process up to 60 seconds locally. Only file results can be exported.
 
-The gear opens Settings for model management, device recommendations and benchmarks. For unpacked development, run `node scripts/dev_model_server.mjs` and select **Settings → Development server → Sync All**. Individual models can also be imported in Settings.
+The gear opens Settings for model management, device recommendations and benchmarks. For unpacked development, run `node scripts/dev_model_server.mjs` and select **Settings → Development server → Sync All**. Individual models can also be imported in Settings. In `.bench_models/`, name custom files `<model-id>--<filename>` (for example `pro_48k_b8--model_wgpu_b8_fp32.onnx`). An unprefixed filename is only accepted if its digest matches the catalog entry.
 
 ## Implemented Architecture (Phases P0 + P1 + P2 + P3 + P4)
 
@@ -74,5 +76,5 @@ The packaging command uses `zip` and Python 3. The full browser suite also requi
 node tests/e2e/stream_reset.mjs    # Reset and unload during a pending stereo block
 node tests/e2e/worklet_timing.mjs  # CPU-only timing regression without model weights
 npm run test:e2e    # Automated real Chrome 144 E2E test (DSP + QA + IDB + Voice Clean + Stereo Sep + Side Panel UI)
-npm run pack:cws    # Build & policy-verify Chrome Web Store ZIP (dist/harmochrono-studio-v1.0.0.zip)
+npm run pack:cws    # Build & policy-verify Chrome Web Store ZIP (dist/harmochrono-studio-v1.1.0.zip)
 ```

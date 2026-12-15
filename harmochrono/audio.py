@@ -75,11 +75,13 @@ def preset_config(root, preset, variant):
     if int(cfg.get("sample_rate", rate)) != rate:
         raise ValueError(f"Preset {preset} expects {rate} Hz")
     cfg["sample_rate"] = rate
-    frames = 64 if variant == "block64_fp16" else 1
+    frames = 64 if variant == "block64_fp16" else (
+        8 if variant.startswith("webgpu_b8_") else 4 if variant.startswith("webgpu_b4_") else 1
+    )
     if int(cfg.get("block_frames", frames)) != frames:
         raise ValueError(f"Variant {variant} expects {frames} frame(s)")
     cfg["block_frames"] = frames
-    if native and variant == "int4":
+    if native and variant == "int4" and "int4" not in selected.get("onnx_files", {}):
         raise ValueError("INT4 is unavailable for native 16 kHz models")
     if native and "onnx_files" not in selected and models:
         cfg.pop("onnx_files", None)
@@ -95,7 +97,9 @@ def resolve_geometry(metadata, config, inputs, outputs, block_mode):
         if missing:
             raise ValueError(f"Incomplete ONNX audio metadata. Missing {missing}")
     spec = geometry(int(metadata.get("sample_rate", FULLBAND.sample_rate)))
-    frames = int(inputs["x_in_ri"].shape[1])
+    stereo = "m_in_ri" in inputs
+    tse = "e_spk" in inputs
+    frames = int(inputs["m_in_ri" if stereo else "x_in_ri"].shape[1])
     lookahead = int(metadata.get("lookahead_frames", config.get("lookahead_frames", 2)))
     if lookahead < 0 or lookahead > 8 or frames < 1 or block_mode != (frames > 1):
         raise ValueError("Inconsistent lookahead or ONNX block shape")
@@ -105,15 +109,22 @@ def resolve_geometry(metadata, config, inputs, outputs, block_mode):
             if name in source and (isinstance(source[name], bool) or float(source[name]) != expected):
                 raise ValueError(f"Incompatible {name} {source[name]}, expected {expected}")
     expected = (1, frames, spec.n_bins, 2)
-    for key in ("x_in_ri", "x_apply_ri"):
+    spectra = ("m_in_ri", "s_in_ri", "m_apply_ri", "s_apply_ri") if stereo else ("x_in_ri", "x_apply_ri")
+    for key in spectra:
         if tuple(inputs[key].shape) != expected:
             raise ValueError(f"Incompatible {key} for {spec.sample_rate} Hz")
     for key, tensor in inputs.items():
         if key.startswith(("conv_", "ssm_", "k_cache_", "v_cache_")) and tensor.shape[0] != spec.n_bands:
             raise ValueError(f"Wrong number of bands for {key}")
-    out_shape = expected if block_mode else (1, spec.n_bins, 2)
-    if tuple(outputs["delta_ri"].shape) != out_shape:
-        raise ValueError("Incompatible spectral output")
+    out_shape = expected if block_mode or tse else (1, spec.n_bins, 2)
+    for key in (("delta_vm_ri", "delta_vs_ri") if stereo else ("delta_ri",)):
+        if key not in outputs or tuple(outputs[key].shape) != out_shape:
+            raise ValueError(f"Incompatible spectral output {key}")
+    if tse and (spec != WIDEBAND or tuple(inputs["e_spk"].shape) != (1, 192)
+                or tuple(inputs["mode"].shape) != (1,) or tuple(outputs["tsad_logits"].shape) != (1, frames)):
+        raise ValueError("Incompatible Voice Lock conditioning or activity output")
+    if stereo and spec != FULLBAND:
+        raise ValueError("Music separation requires stereo 48 kHz")
     return spec, lookahead
 
 

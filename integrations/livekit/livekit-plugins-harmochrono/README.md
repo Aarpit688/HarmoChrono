@@ -26,6 +26,15 @@ With no arguments, `BVC()` keeps the Pro 48 kHz default. Setting `sample_rate=16
 
 The stream accepts mono and multichannel frames, downmixes to mono and returns that sound on each original channel. At a rate change, the processor resets the resampler and isolation state. Use one instance per stream and call `reset()` between calls.
 
+## Heavy SE and Voice Lock
+
+```python
+clean = harmochrono.BVC(model="se_base_48k")
+lock = harmochrono.BVC(model="tse_16k", mode="keep", reference="speaker.wav")
+```
+
+Choose `mute` to suppress the reference voice or `neutral` for all voices. For fully offline enrollment, specify both `onnx_path` and `encoder_path`. Each processor owns one speaker reference for its lifetime. Create a new processor when the target changes. Music separation returns two stereo tracks and uses the SDK's separate file and stream API.
+
 ## Timing and controls
 
 - Read `processor.isolator.algorithmic_delay_ms` for the model delay.

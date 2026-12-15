@@ -1,22 +1,13 @@
-"""Pure NumPy + ONNXRuntime 16/48 kHz causal streaming engine for HarmoChrono.
-
-Zero PyTorch dependency. Automatically introspects ONNX graph state shapes so the
-exact same runtime serves both HarmoChrono-Base (12.5M, 6L/2A/N=4) and
-HarmoChrono-Pro (22.6M, 8L/3A/N=8) across:
-  - 1-frame (10 ms) real-time streaming ONNX (`int8`, `fp16`, `fp32`, `int4`)
-  - Block-64 (640 ms) causal parallel-scan ONNX (`block64_fp16`)
-  - CPU (`CPUExecutionProvider`), NVIDIA GPU (`CUDAExecutionProvider` with
-    zero-copy on-GPU `IOBinding` + `CUDA Graph` replay), and NVIDIA TensorRT
-    (`TensorrtExecutionProvider` FP16 engine cache).
-"""
+"""Causal ONNX streaming runtime shared by the HarmoChrono models."""
 
 from __future__ import annotations
 
 import json
 import math
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import onnxruntime as ort
@@ -24,32 +15,33 @@ from huggingface_hub import hf_hub_download
 
 if __package__:
     from .audio import FULLBAND, StreamingResampler, preset_config, resolve_geometry
+    from .version import __version__
 else:  # Used by the standalone modeling_torch benchmark.
     from audio import FULLBAND, StreamingResampler, preset_config, resolve_geometry
+    from version import __version__
 
 SAMPLE_RATE = 48_000
 N_FFT = 2048
-HOP_SAMPLES = 480                 # 10.0 ms hop @ 48 kHz
-N_BINS = N_FFT // 2 + 1           # 1025 bins
-PAD_LEFT = N_FFT - HOP_SAMPLES    # 1568 samples = 32.67 ms strict causal STFT delay
+HOP_SAMPLES = 480  # 10.0 ms hop @ 48 kHz
+N_BINS = N_FFT // 2 + 1  # 1025 bins
+PAD_LEFT = N_FFT - HOP_SAMPLES  # 1568 samples = 32.67 ms strict causal STFT delay
 FLUSH_FRAMES = 4
 
 DEFAULT_REPO_ID = "VoVanPhuc/HarmoChrono"
 
-DEFAULT_MODELS: dict[str, dict[str, Any]] = {
-    "base_16k": {"repo_id": DEFAULT_REPO_ID, "subdir": "base_16k"},
-    "pro_16k": {"repo_id": DEFAULT_REPO_ID, "subdir": "pro_16k"},
-    "pro": {
-        "repo_id": DEFAULT_REPO_ID,
-        "subdir": "pro",
-    },
-    "base": {
-        "repo_id": DEFAULT_REPO_ID,
-        "subdir": "base",
-    },
+DEFAULT_MODELS = {
+    name: {"repo_id": DEFAULT_REPO_ID, "subdir": name, "task": task}
+    for task, names in (
+        ("clean", ("base", "pro", "base_16k", "pro_16k", "se_base_48k", "se_pro_48k")),
+        ("separate", ("sep_base_48k", "sep_pro_48k")),
+        ("lock", ("tse_16k",)),
+    )
+    for name in names
 }
 
 _VARIANT_FILENAMES = {
+    "int8_stem": "model_int8_stem.onnx",
+    **{f"webgpu_b{b}_{p}": f"model_wgpu_b{b}_{p}.onnx" for b in (4, 8) for p in ("fp16", "fp32")},
     "int8": "model_int8.onnx",
     "fp16": "model_fp16.onnx",
     "fp32": "model.onnx",
@@ -131,7 +123,9 @@ def _build_providers(
         "do_copy_in_default_stream": True,
     }
     if target_kind == "tensorrt":
-        cache_dir = Path(trt_cache_dir) if trt_cache_dir else (Path(tempfile.gettempdir()) / "harmochrono_trt_cache")
+        cache_dir = (
+            Path(trt_cache_dir) if trt_cache_dir else (Path(tempfile.gettempdir()) / "harmochrono_trt_cache")
+        )
         cache_dir.mkdir(parents=True, exist_ok=True)
         trt_opts: dict[str, Any] = {
             "device_id": int(device_id),
@@ -150,31 +144,12 @@ def _build_providers(
     return [("CUDAExecutionProvider", cuda_opts), "CPUExecutionProvider"]
 
 
-class VoiceIsolator:
-    """16 or 48 kHz causal streaming voice isolation with ONNX Runtime and NumPy.
+class _StreamingModel:
+    """Share the ONNX state contract, DSP and model resolver across tasks."""
 
-    Supports both 1-frame (`10 ms`) streaming ONNX models (`int8`, `fp16`, `fp32`, `int4`)
-    and causal Block-64 (`640 ms`) FP16 ONNX models (`block64_fp16`).
-
-    When running on NVIDIA GPUs (`device="cuda"` or `device="tensorrt"`), automatically
-    enables zero-copy GPU-resident `IOBinding` (ping-pong state buffers kept 100% in VRAM,
-    zero PCIe state transfers) and CUDA Graph replay (`gpu_graph_id` 0/1) for minimal
-    kernel-launch overhead.
-
-    Args:
-        onnx_path: Local path to an exported HarmoChrono ONNX file.
-        threads: Intra-op CPU threads for ONNX Runtime. Benchmark on the target host.
-        provider: Legacy explicit ONNX Runtime execution provider name (e.g.
-            `"CPUExecutionProvider"`, `"CUDAExecutionProvider"`, `"CoreMLExecutionProvider"`).
-        device: High-level device selector (`"cpu"`, `"cuda"`, `"cuda:0"`, `"tensorrt"`, `"auto"`).
-        cuda_graph: Enable ONNX Runtime CUDA Graph capture/replay on `CUDAExecutionProvider`
-            (automatically falls back if unsupported by the local driver/model).
-        trt_cache_dir: Optional directory for cached TensorRT FP16 engines.
-        suppression_level: Wet/dry blend percentage in `[0.0, 100.0]` (default `100.0`).
-        attenuation_limit_db: Optional cap on the wet blend, expressed as a dry fraction in dB.
-        input_gain_guard: Use smoothed input gain and compensate on the delayed output.
-        config: Optional parsed `config.json` metadata dictionary.
-    """
+    task = "clean"
+    default_preset = "pro"
+    channels = 1
 
     def __init__(
         self,
@@ -204,7 +179,9 @@ class VoiceIsolator:
         so.inter_op_num_threads = 1
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        want_cuda_graph = bool(cuda_graph) and (target_kind == "cuda") and not _is_quantized_int_path(self.onnx_path)
+        want_cuda_graph = (
+            bool(cuda_graph) and (target_kind == "cuda") and not _is_quantized_int_path(self.onnx_path)
+        )
         providers = _build_providers(
             target_kind=target_kind,
             device_id=self.device_id,
@@ -216,7 +193,9 @@ class VoiceIsolator:
         self.cuda_graph_enabled = False
         try:
             self.sess = ort.InferenceSession(str(self.onnx_path), so, providers=providers)
-            self.cuda_graph_enabled = want_cuda_graph and ("CUDAExecutionProvider" in self.sess.get_providers())
+            self.cuda_graph_enabled = want_cuda_graph and (
+                "CUDAExecutionProvider" in self.sess.get_providers()
+            )
         except Exception:
             if want_cuda_graph:
                 # Fallback cleanly without CUDA Graph if driver/build rejects graph capture
@@ -234,7 +213,10 @@ class VoiceIsolator:
 
         active_provs = list(self.sess.get_providers())
         self.active_provider = active_provs[0] if active_provs else "CPUExecutionProvider"
-        self.use_cuda_iobinding = self.active_provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider")
+        self.use_cuda_iobinding = self.active_provider in (
+            "CUDAExecutionProvider",
+            "TensorrtExecutionProvider",
+        )
 
         if not math.isfinite(suppression_level):
             raise ValueError("suppression_level must be finite")
@@ -248,10 +230,17 @@ class VoiceIsolator:
 
         ins = {inp.name: inp for inp in self.sess.get_inputs()}
         self.out_names = [o.name for o in self.sess.get_outputs()]
-        out_set = set(self.out_names)
-
-        self.is_block_mode = ("out_conv_0" in out_set) and ("out_k_cache_0" in out_set)
-        self.block_frames = int(ins["x_in_ri"].shape[1])
+        outs = {o.name: o for o in self.sess.get_outputs()}
+        kind = "separate" if "m_in_ri" in ins else "lock" if "e_spk" in ins else "clean"
+        if kind != self.task:
+            raise ValueError(f"This is a {kind} model, incompatible with {self.task}")
+        self._spectra = ("m", "s") if self.channels == 2 else ("x",)
+        self.block_frames = int(ins[self._spectra[0] + "_in_ri"].shape[1])
+        self.is_block_mode = self.block_frames > 1
+        # TSE B1 emits all next states, unlike the B1 ring-buffer speech and music graphs.
+        self._full_state = "out_conv_0" in outs and "out_k_cache_0" in outs
+        if (self.is_block_mode or kind == "lock") and not self._full_state:
+            raise ValueError("Expected full streaming state outputs")
         self.n_layers = sum(1 for k in ins if k.startswith("ssm_"))
         self.n_attn = sum(1 for k in ins if k.startswith("k_cache_"))
         self.conv_shape = tuple(int(d) for d in ins["conv_0"].shape)
@@ -265,8 +254,15 @@ class VoiceIsolator:
         self.inv_freq_f64 = 10000.0 ** (-np.arange(0, self.half_hd, dtype=np.float64) / float(self.half_hd))
 
         meta = self.sess.get_modelmeta().custom_metadata_map or {}
+        if kind == "separate" and "lookahead_frames" not in meta:
+            # Released B1 stereo graphs have no timing metadata. Base and Pro differ.
+            inferred = {(6, 384): 2, (8, 480): 4}.get((self.n_layers, self.conv_shape[1]))
+            if inferred is None and "lookahead_frames" not in self.config:
+                raise ValueError("Stereo graph requires explicit lookahead_frames")
+            if inferred is not None:
+                meta = {**meta, "lookahead_frames": inferred}
         self.geometry, self.lookahead_frames = resolve_geometry(
-            meta, self.config, ins, {o.name: o for o in self.sess.get_outputs()}, self.is_block_mode
+            meta, self.config, ins, outs, self.is_block_mode
         )
         self.sample_rate = self.geometry.sample_rate
         self.hop_samples = self.geometry.hop_length
@@ -277,147 +273,65 @@ class VoiceIsolator:
         self.win = self.geometry.hann()
         self.inv_env = self.geometry.inverse_envelope()
 
-        # Pre-map output shapes for zero-allocation GPU IOBinding
-        outs_meta = {o.name: tuple(int(d) for d in o.shape) for o in self.sess.get_outputs()}
-        self._out_shapes = outs_meta
-
-        self._state_pairs: list[tuple[str, str]] = []
-        if self.is_block_mode:
-            for i in range(self.n_layers):
-                self._state_pairs.append((f"conv_{i}", f"out_conv_{i}"))
-                self._state_pairs.append((f"ssm_{i}", f"out_ssm_{i}"))
-            for j in range(self.n_attn):
-                self._state_pairs.append((f"k_cache_{j}", f"out_k_cache_{j}"))
-                self._state_pairs.append((f"v_cache_{j}", f"out_v_cache_{j}"))
-                self._state_pairs.append((f"kv_valid_{j}", f"out_kv_valid_{j}"))
-
-        # Pre-allocate reusable CPU input buffers for low-overhead framing
-        self._x_in_buf = np.zeros((1, self.block_frames, self.n_bins, 2), dtype=np.float32)
-        self._x_apply_buf = np.zeros((1, self.block_frames, self.n_bins, 2), dtype=np.float32)
-        self._rc_buf = np.zeros((self.block_frames, self.half_hd), dtype=np.float32)
-        self._rs_buf = np.zeros((self.block_frames, self.half_hd), dtype=np.float32)
-
-        # Initialize GPU-resident IOBinding buffers (ping-pong banks 0 <-> 1) when CUDA/TRT active
-        self._gpu_in: dict[str, ort.OrtValue] = {}
-        self._gpu_out_small: dict[str, ort.OrtValue] = {}
-        self._gpu_state_banks: list[dict[str, ort.OrtValue]] = []
-        self._iobindings: list[Any] = []
-        self._run_options: list[Any] = []
-        self._gpu_bank: int = 0
+        self._state_shapes = {
+            k: tuple(int(d) for d in v.shape)
+            for k, v in ins.items()
+            if k.startswith(("conv_", "ssm_", "k_cache_", "v_cache_", "kv_valid_"))
+        }
+        self._inputs = {
+            k: np.zeros(v.shape, dtype=np.float32) for k, v in ins.items() if k not in self._state_shapes
+        }
+        self._next_state = {}
+        for key, shape in self._state_shapes.items():
+            if self._full_state or key.startswith("ssm_"):
+                name = "out_" + key
+                if name not in outs and key.startswith("ssm_"):
+                    name = key.replace("ssm_", "ssm_out_")
+                if name not in outs or tuple(outs[name].shape) != shape:
+                    raise ValueError(f"Incompatible next state for {key}")
+                self._next_state[key] = name
+        self._gpu_bank = 0
         if self.use_cuda_iobinding:
-            self._init_cuda_iobinding()
-
+            self._init_cuda_iobinding(outs)
         self.reset()
 
-    def _init_cuda_iobinding(self) -> None:
-        """Pre-allocate static CUDA OrtValues & ping-pong IOBindings (0 MB PCIe state copy!)."""
-        dev = "cuda"
-        did = int(self.device_id)
+    def _init_cuda_iobinding(self, outs):
+        """Keep full recurrent tensors in alternating banks at stable GPU addresses."""
+        dev = ("cuda", self.device_id)
 
-        self._gpu_in = {
-            "x_in_ri": ort.OrtValue.ortvalue_from_numpy(self._x_in_buf, dev, did),
-            "x_apply_ri": ort.OrtValue.ortvalue_from_numpy(self._x_apply_buf, dev, did),
-            "rope_cos": ort.OrtValue.ortvalue_from_numpy(self._rc_buf, dev, did),
-            "rope_sin": ort.OrtValue.ortvalue_from_numpy(self._rs_buf, dev, did),
-        }
+        def allocate(shape):
+            return ort.OrtValue.ortvalue_from_shape_and_type(shape, np.float32, *dev)
 
-        delta_name = self.out_names[0]
+        self._gpu_in = {k: allocate(v.shape) for k, v in self._inputs.items()}
+        self._gpu_in.update(
+            {k: allocate(s) for k, s in self._state_shapes.items() if k not in self._next_state}
+        )
         self._gpu_out_small = {
-            delta_name: ort.OrtValue.ortvalue_from_shape_and_type(self._out_shapes[delta_name], np.float32, dev, did)
+            k: allocate(tuple(v.shape)) for k, v in outs.items() if k not in self._next_state.values()
         }
-
-        if self.is_block_mode:
-            # Ping-pong ALL causal state tensors (conv, ssm, k_cache, v_cache, kv_valid) 100% on VRAM!
-            state_shapes: dict[str, tuple[int, ...]] = {}
-            for i in range(self.n_layers):
-                state_shapes[f"conv_{i}"] = self.conv_shape
-                state_shapes[f"ssm_{i}"] = self.ssm_shape
-            for j in range(self.n_attn):
-                state_shapes[f"k_cache_{j}"] = self.k_shapes[j]
-                state_shapes[f"v_cache_{j}"] = self.v_shapes[j]
-                state_shapes[f"kv_valid_{j}"] = self.val_shapes[j]
-
-            bank0 = {k: ort.OrtValue.ortvalue_from_numpy(np.zeros(sh, dtype=np.float32), dev, did) for k, sh in state_shapes.items()}
-            bank1 = {k: ort.OrtValue.ortvalue_from_numpy(np.zeros(sh, dtype=np.float32), dev, did) for k, sh in state_shapes.items()}
-            self._gpu_state_banks = [bank0, bank1]
-
-            self._iobindings = []
-            for src_idx in (0, 1):
-                dst_idx = 1 - src_idx
-                iob = self.sess.io_binding()
-                for k, ov in self._gpu_in.items():
-                    iob.bind_ortvalue_input(k, ov)
-                for in_name, out_name in self._state_pairs:
-                    iob.bind_ortvalue_input(in_name, self._gpu_state_banks[src_idx][in_name])
-                    iob.bind_ortvalue_output(out_name, self._gpu_state_banks[dst_idx][in_name])
-                iob.bind_ortvalue_output(delta_name, self._gpu_out_small[delta_name])
-                self._iobindings.append(iob)
-        else:
-            # 1-frame streaming on CUDA: ping-pong `ssm_*` 100% on VRAM; keep static GPU buffers
-            # for ring-buffer caches & small per-frame outputs so CUDA Graph addresses stay invariant!
-            for i in range(self.n_layers):
-                self._gpu_in[f"conv_{i}"] = ort.OrtValue.ortvalue_from_numpy(
-                    np.zeros(self.conv_shape, dtype=np.float32), dev, did
-                )
-                u_name = self.out_names[1 + i]
-                self._gpu_out_small[u_name] = ort.OrtValue.ortvalue_from_shape_and_type(
-                    self._out_shapes[u_name], np.float32, dev, did
-                )
-            kv_base = 1 + 2 * self.n_layers
-            for j in range(self.n_attn):
-                self._gpu_in[f"k_cache_{j}"] = ort.OrtValue.ortvalue_from_numpy(
-                    np.zeros(self.k_shapes[j], dtype=np.float32), dev, did
-                )
-                self._gpu_in[f"v_cache_{j}"] = ort.OrtValue.ortvalue_from_numpy(
-                    np.zeros(self.v_shapes[j], dtype=np.float32), dev, did
-                )
-                self._gpu_in[f"kv_valid_{j}"] = ort.OrtValue.ortvalue_from_numpy(
-                    np.zeros(self.val_shapes[j], dtype=np.float32), dev, did
-                )
-                kc_name = self.out_names[kv_base + 2 * j]
-                vc_name = self.out_names[kv_base + 2 * j + 1]
-                self._gpu_out_small[kc_name] = ort.OrtValue.ortvalue_from_shape_and_type(
-                    self._out_shapes[kc_name], np.float32, dev, did
-                )
-                self._gpu_out_small[vc_name] = ort.OrtValue.ortvalue_from_shape_and_type(
-                    self._out_shapes[vc_name], np.float32, dev, did
-                )
-
-            bank0 = {
-                f"ssm_{i}": ort.OrtValue.ortvalue_from_numpy(np.zeros(self.ssm_shape, dtype=np.float32), dev, did)
-                for i in range(self.n_layers)
-            }
-            bank1 = {
-                f"ssm_{i}": ort.OrtValue.ortvalue_from_numpy(np.zeros(self.ssm_shape, dtype=np.float32), dev, did)
-                for i in range(self.n_layers)
-            }
-            self._gpu_state_banks = [bank0, bank1]
-
-            self._iobindings = []
-            for src_idx in (0, 1):
-                dst_idx = 1 - src_idx
-                iob = self.sess.io_binding()
-                for k, ov in self._gpu_in.items():
-                    iob.bind_ortvalue_input(k, ov)
-                for i in range(self.n_layers):
-                    iob.bind_ortvalue_input(f"ssm_{i}", self._gpu_state_banks[src_idx][f"ssm_{i}"])
-                    iob.bind_ortvalue_output(self.out_names[1 + self.n_layers + i], self._gpu_state_banks[dst_idx][f"ssm_{i}"])
-                for out_name, ov in self._gpu_out_small.items():
-                    iob.bind_ortvalue_output(out_name, ov)
-                self._iobindings.append(iob)
-
-        # Pair each ping-pong IOBinding with its dedicated CUDA Graph ID ("0" and "1")
-        self._run_options = []
-        for gid in ("0", "1"):
-            ro = ort.RunOptions()
+        self._gpu_state_banks = [
+            {k: allocate(self._state_shapes[k]) for k in self._next_state} for _ in range(2)
+        ]
+        self._iobindings, self._run_options = [], []
+        for bank in (0, 1):
+            binding = self.sess.io_binding()
+            for k, v in self._gpu_in.items():
+                binding.bind_ortvalue_input(k, v)
+            for k, v in self._gpu_out_small.items():
+                binding.bind_ortvalue_output(k, v)
+            for k, name in self._next_state.items():
+                binding.bind_ortvalue_input(k, self._gpu_state_banks[bank][k])
+                binding.bind_ortvalue_output(name, self._gpu_state_banks[1 - bank][k])
+            self._iobindings.append(binding)
+            opts = ort.RunOptions()
             if self.cuda_graph_enabled:
-                ro.add_run_config_entry("gpu_graph_id", gid)
-            self._run_options.append(ro)
+                opts.add_run_config_entry("gpu_graph_id", str(bank))
+            self._run_options.append(opts)
 
     @classmethod
     def from_pretrained(
         cls,
-        model_id: str = "pro",
+        model_id: str | None = None,
         variant: str = "int8",
         preset: str | None = None,
         threads: int = 4,
@@ -432,31 +346,16 @@ class VoiceIsolator:
         trt_cache_dir: str | Path | None = None,
         attenuation_limit_db: float | None = None,
         input_gain_guard: bool = False,
-    ) -> "VoiceIsolator":
-        """Download and load a pretrained HarmoChrono model from Hugging Face Hub.
-
-        Always resolves the unified root `config.json` alongside the selected ONNX
-        weight (`pro/model_int8.onnx`, `pro/model_block64_fp16.onnx`, etc.).
-
-        Args:
-            model_id: Preset shortcut (`"pro"` for 22.6M, `"base"` for 12.5M) or full
-                Hugging Face repo ID (`"VoVanPhuc/HarmoChrono"`).
-            variant: Precision/mode variant: `"int8"` (recommended CPU/edge),
-                `"fp16"` (10 ms GPU streaming), `"block64_fp16"` (ultra-fast 640 ms GPU/WebGPU),
-                `"fp32"`, `"int4"`, or `"auto"` (selects `"block64_fp16"` on CUDA/TensorRT, `"int8"` on CPU).
-            preset: Sub-model preset such as `"base"` or `"pro_16k"` for a full repo ID.
-            device: Target device (`"cpu"`, `"cuda"`, `"cuda:0"`, `"tensorrt"`, `"auto"`).
-            cuda_graph: Enable ONNX Runtime CUDA Graph capture/replay on NVIDIA GPUs.
-            trt_cache_dir: Optional directory for cached TensorRT FP16 engines.
-        """
-        if model_id in DEFAULT_MODELS:
-            repo_id = DEFAULT_MODELS[model_id]["repo_id"]
-            sub_preset = preset or DEFAULT_MODELS[model_id]["subdir"]
-        else:
-            repo_id = model_id
-            sub_preset = preset or "pro"
-
-        resolved_variant = variant
+    ) -> _StreamingModel:
+        """Load a supported preset or an explicit repo ID and preset pair."""
+        model_id = model_id or cls.default_preset
+        repo_id = DEFAULT_MODELS.get(model_id, {}).get("repo_id", model_id)
+        sub_preset = preset or (model_id if model_id in DEFAULT_MODELS else cls.default_preset)
+        task = DEFAULT_MODELS.get(sub_preset, {}).get("task")
+        if task and task != cls.task:
+            api = {"separate": "MusicSeparator", "lock": "VoiceLock", "clean": "VoiceIsolator"}[task]
+            raise ValueError(f"Use {api} for {sub_preset}")
+        resolved_variant = {"webgpu_block64_fp16": "block64_fp16"}.get(variant, variant)
         if variant == "auto":
             kind, _ = _parse_device_spec(device, provider)
             resolved_variant = "block64_fp16" if kind in ("cuda", "tensorrt") else "int8"
@@ -465,36 +364,35 @@ class VoiceIsolator:
             valid = list(_VARIANT_FILENAMES.keys()) + ["auto"]
             raise ValueError(f"Unknown variant '{variant}'. Expected one of: {valid}")
 
-        ua = {"library": "harmochrono", "version": "1.1.0"}
-        cfg_file = hf_hub_download(
-            repo_id=repo_id,
-            filename="config.json",
-            revision=revision,
-            cache_dir=cache_dir,
-            token=token,
-            user_agent=ua,
-        )
-        cfg = json.loads(Path(cfg_file).read_text(encoding="utf-8"))
-
+        options = {
+            "repo_id": repo_id,
+            "revision": revision,
+            "cache_dir": cache_dir,
+            "token": token,
+            "user_agent": {"library": "harmochrono", "version": __version__},
+        }
+        cfg_file = Path(hf_hub_download(filename="config.json", **options))
+        if cfg_file.parent.parent.name == "snapshots":
+            options["revision"] = cfg_file.parent.name  # fetch all artifacts from this snapshot
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
         selected = preset_config(cfg, sub_preset, resolved_variant)
         onnx_map = selected.get("onnx_files", {})
-        onnx_filename = None
-        for key in _CONFIG_VARIANT_ALIASES.get(resolved_variant, (resolved_variant,)):
-            if key in onnx_map:
-                onnx_filename = onnx_map[key]
-                break
+        keys = _CONFIG_VARIANT_ALIASES.get(resolved_variant, (resolved_variant,))
+        onnx_filename = next((onnx_map[k] for k in keys if k in onnx_map), None)
         if not onnx_filename:
+            # Pro B8 was published before the Hub config acquired its entries.
+            pro_b8 = (
+                repo_id == DEFAULT_REPO_ID
+                and sub_preset == "pro"
+                and resolved_variant.startswith("webgpu_b8_")
+                and cfg.get("version") == "1.2.0"
+            )
+            if onnx_map and not pro_b8:
+                raise ValueError(f"{resolved_variant} is unavailable for {sub_preset}")
             onnx_filename = f"{sub_preset}/{_VARIANT_FILENAMES[resolved_variant]}"
 
-        onnx_path = hf_hub_download(
-            repo_id=repo_id,
-            filename=onnx_filename,
-            revision=revision,
-            cache_dir=cache_dir,
-            token=token,
-            user_agent=ua,
-        )
-        return cls(
+        onnx_path = hf_hub_download(filename=onnx_filename, **options)
+        model = cls(
             onnx_path=onnx_path,
             threads=threads,
             provider=provider,
@@ -506,6 +404,11 @@ class VoiceIsolator:
             cuda_graph=cuda_graph,
             trt_cache_dir=trt_cache_dir,
         )
+
+        if cls.task == "lock":
+            encoder = selected.get("speaker_encoder", "speakers/campp_192.onnx")
+            model._encoder_path = lambda: hf_hub_download(filename=encoder, **options)
+        return model
 
     @classmethod
     def from_onnx(
@@ -520,7 +423,7 @@ class VoiceIsolator:
         trt_cache_dir: str | Path | None = None,
         attenuation_limit_db: float | None = None,
         input_gain_guard: bool = False,
-    ) -> "VoiceIsolator":
+    ) -> _StreamingModel:
         """Load directly from a local ONNX file (100% offline)."""
         return cls(
             onnx_path=onnx_path,
@@ -543,7 +446,7 @@ class VoiceIsolator:
         return 1000.0 * self.algorithmic_delay_samples / float(self.sample_rate)
 
     def state_ram_mb(self) -> dict[str, float]:
-        """Exact streaming state RAM footprint in megabytes."""
+        """Estimated single-bank streaming state in MB, excluding the ONNX session."""
         kv_tot = sum(
             (np.prod(self.k_shapes[j]) + np.prod(self.v_shapes[j]) + np.prod(self.val_shapes[j])) * 4
             for j in range(self.n_attn)
@@ -556,6 +459,7 @@ class VoiceIsolator:
             + (self.pad_left + (1 + self.lookahead_frames) * self.hop_samples)
             + (self.lookahead_frames + 1) * self.n_bins * 2
         ) * 4
+        stft *= self.channels
         tot = kv_tot + ssm + conv + stft
         return {
             "kv_cache_fp32_mb": round(float(kv_tot) / 1e6, 3),
@@ -566,41 +470,29 @@ class VoiceIsolator:
             "total_fp16_mb": round(float(tot) * 0.5 / 1e6, 3),
         }
 
-    def reset(self) -> None:
-        """Reset all streaming ring buffers, X-SSM states, GPU state banks, and OLA accumulators."""
-        self.c_hist = np.zeros(self.pad_left, dtype=np.float32)
-        self.ola_delta = np.zeros(self.n_fft, dtype=np.float32)
-        self._gain = self._next_gain = 1.0
-        self._gain_fifo = np.ones(self.algorithmic_delay_samples + self.hop_samples, dtype=np.float32)
-        self.raw_fifo = np.zeros(self.pad_left + (1 + self.lookahead_frames) * self.hop_samples, dtype=np.float32)
-        self.convs = [np.zeros(self.conv_shape, dtype=np.float32) for _ in range(self.n_layers)]
-        self.ssms = [np.zeros(self.ssm_shape, dtype=np.float32) for _ in range(self.n_layers)]
-        self.ks = [np.zeros(s, dtype=np.float32) for s in self.k_shapes]
-        self.vs = [np.zeros(s, dtype=np.float32) for s in self.v_shapes]
-        self.vals = [np.zeros(s, dtype=np.float32) for s in self.val_shapes]
-        self.slots = [0 for _ in range(self.n_attn)]
-        self.x_fifo: list[np.ndarray] = []
-        self.frame_pos = 0
+    @property
+    def streaming_delay_ms(self):
+        """Worst-case framing delay before inference, including block collection."""
+        return self.algorithmic_delay_ms + (self.block_frames - 1) * 10
 
-        if self.use_cuda_iobinding and self._gpu_state_banks:
-            # Zero-fill bank 0 in-place so GPU pointers & captured CUDA Graphs remain intact!
-            self._gpu_bank = 0
-            bank0 = self._gpu_state_banks[0]
-            for i in range(self.n_layers):
-                bank0[f"ssm_{i}"].update_inplace(self.ssms[i])
-                if self.is_block_mode:
-                    bank0[f"conv_{i}"].update_inplace(self.convs[i])
-                else:
-                    self._gpu_in[f"conv_{i}"].update_inplace(self.convs[i])
-            for j in range(self.n_attn):
-                if self.is_block_mode:
-                    bank0[f"k_cache_{j}"].update_inplace(self.ks[j])
-                    bank0[f"v_cache_{j}"].update_inplace(self.vs[j])
-                    bank0[f"kv_valid_{j}"].update_inplace(self.vals[j])
-                else:
-                    self._gpu_in[f"k_cache_{j}"].update_inplace(self.ks[j])
-                    self._gpu_in[f"v_cache_{j}"].update_inplace(self.vs[j])
-                    self._gpu_in[f"kv_valid_{j}"].update_inplace(self.vals[j])
+    def reset(self):
+        """Drop temporal state. Voice Lock retains its enrolled speaker."""
+        self.c_hist = np.zeros((self.channels, self.pad_left), np.float32)
+        self.ola_delta = np.zeros((self.channels, self.n_fft), np.float32)
+        self._gain = self._next_gain = 1.0
+        self._gain_fifo = np.ones(self.algorithmic_delay_samples + self.hop_samples, np.float32)
+        self.raw_fifo = np.zeros((self.channels, len(self._gain_fifo)), np.float32)
+        self.slots = [0] * self.n_attn
+        self.x_fifo = []
+        self.frame_pos = 0
+        self._state = {}
+        self._gpu_bank = 0
+        for name, shape in self._state_shapes.items():
+            zero = np.zeros(shape, np.float32)
+            if not self.use_cuda_iobinding or name not in self._next_state:
+                self._state[name] = zero
+            else:
+                self._gpu_state_banks[0][name].update_inplace(zero)
 
     def _run_cuda_step(self) -> None:
         idx = self._gpu_bank
@@ -626,9 +518,9 @@ class VoiceIsolator:
         rms = float(np.sqrt(np.mean(c * c)))
         target = min(10.0, max(1.0, 0.04 / max(rms, 1e-6))) if rms > 1e-5 else 1.0
         self._next_gain += (target - self._next_gain) * (0.12 if target > self._gain else 0.55)
-        self._gain_fifo[:-self.hop_samples] = self._gain_fifo[self.hop_samples:]
-        self._gain_fifo[-self.hop_samples:] = gain
-        return c * gain, self._gain_fifo[:self.hop_samples].copy()
+        self._gain_fifo[: -self.hop_samples] = self._gain_fifo[self.hop_samples :]
+        self._gain_fifo[-self.hop_samples :] = gain
+        return c * gain, self._gain_fifo[: self.hop_samples].copy()
 
     def _blend(self, raw, delta, aligned_gain):
         mixed = raw + self.wet * delta
@@ -638,217 +530,109 @@ class VoiceIsolator:
             raise FloatingPointError("Non-finite model output. Reset the stream before reusing it.")
         return np.clip(mixed, -1.0, 1.0).astype(np.float32)
 
-    def step_block(self, block_samples: np.ndarray) -> np.ndarray:
-        """Process one causal block (`block_frames * hop_samples` samples = 640 ms for Block-64).
+    def _infer(self):
+        feeds = {**self._inputs, **self._state}
+        if self.use_cuda_iobinding:
+            for key, buf in feeds.items():
+                self._gpu_in[key].update_inplace(buf)
+            self._run_cuda_step()
+            result = {k: v.numpy() for k, v in self._gpu_out_small.items()}
+        else:
+            result = dict(zip(self.out_names, self.sess.run(self.out_names, feeds)))
+            for key, name in self._next_state.items():
+                self._state[key] = result[name]
+        if not self._full_state:
+            for i in range(self.n_layers):
+                conv = self._state[f"conv_{i}"]
+                conv[..., :-1] = conv[..., 1:]
+                conv[..., -1] = result[f"u_cur_{i}"]
+            for j, slot in enumerate(self.slots):
+                for which in ("k", "v"):
+                    self._state[f"{which}_cache_{j}"][:, :, slot : slot + 1] = result[f"{which}_cur_{j}"]
+                self._state[f"kv_valid_{j}"][0, 0, 0, slot] = 1.0
+                self.slots[j] = (slot + 1) % self.w_pasts[j]
+        return result
 
-        Uses zero-copy on-GPU ping-pong `IOBinding` + CUDA Graph replay when running on
-        NVIDIA GPUs (`CUDAExecutionProvider` / `TensorrtExecutionProvider`).
-        """
-        if not self.is_block_mode:
-            raise RuntimeError(
-                "step_block() requires a Block-N ONNX model (e.g. variant='block64_fp16'). "
-                "Use step_10ms() or process_array() for 1-frame streaming models."
-            )
-
-        B = self.block_frames
-        need = B * self.hop_samples
-        blk = np.asarray(block_samples, dtype=np.float32).reshape(-1)
-        if blk.size < need:
-            blk = np.pad(blk, (0, need - blk.size))
-        elif blk.size > need:
-            blk = blk[:need]
-
-        # 1. Exact causal STFT + lookahead + raw alignment over all `B` frames
-        raw_aligned_blk = np.empty((B, self.hop_samples), dtype=np.float32)
+    def _process(self, samples):
+        """Run one graph invocation. DSP layout is (channels, samples)."""
+        b, h = self.block_frames, self.hop_samples
+        if not np.isfinite(samples).all():
+            raise ValueError("Non-finite input audio")
+        aligned = np.zeros((b, self.channels, h), np.float32)
         gains = []
-        emit_flags = np.zeros(B, dtype=np.bool_)
-        two_pi = 2.0 * math.pi
-
-        for f in range(B):
-            c = blk[f * self.hop_samples : (f + 1) * self.hop_samples]
-            c, aligned_gain = self._guard(c)
-            gains.append(aligned_gain)
-            c_win = np.concatenate([self.c_hist, c])
-            self.c_hist = c_win[self.hop_samples:].copy()
-            spec = np.fft.rfft(c_win * self.win, n=self.n_fft).astype(np.complex64)
-            x_f = np.stack([spec.real, spec.imag], axis=-1).astype(np.float32)
-            self._x_in_buf[0, f] = x_f
-
-            self.raw_fifo[:-self.hop_samples] = self.raw_fifo[self.hop_samples:]
-            self.raw_fifo[-self.hop_samples:] = c
-            raw_aligned_blk[f] = self.raw_fifo[:self.hop_samples]
-
-            ang = (float(self.frame_pos) * self.inv_freq_f64) % two_pi
-            self._rc_buf[f] = np.cos(ang).astype(np.float32)
-            self._rs_buf[f] = np.sin(ang).astype(np.float32)
+        warmup = max(0, self.lookahead_frames - self.frame_pos)
+        for f in range(b):
+            raw, gain = self._guard(samples[:, f * h : (f + 1) * h])
+            gains.append(gain)
+            self.raw_fifo[:, :-h] = self.raw_fifo[:, h:]
+            self.raw_fifo[:, -h:] = raw
+            aligned[f] = self.raw_fifo[:, :h]
+            if self.channels == 2:
+                raw = np.stack((raw[0] + raw[1], raw[0] - raw[1])) * 0.5
+            window = np.concatenate((self.c_hist, raw), axis=1)
+            self.c_hist[:] = window[:, h:]
+            spec = np.fft.rfft(window * self.win, axis=1).astype(np.complex64)
+            ri = np.stack((spec.real, spec.imag), axis=-1)
+            self.x_fifo.append(ri)
+            delayed = self.x_fifo.pop(0) if len(self.x_fifo) > self.lookahead_frames else None
+            for ch, prefix in enumerate(self._spectra):
+                self._inputs[prefix + "_in_ri"][0, f] = ri[ch]
+                self._inputs[prefix + "_apply_ri"][0, f] = delayed[ch] if delayed is not None else 0
+            angle = (self.frame_pos * self.inv_freq_f64) % (2.0 * math.pi)
+            self._inputs["rope_cos"][f] = np.cos(angle)
+            self._inputs["rope_sin"][f] = np.sin(angle)
             self.frame_pos += 1
 
-            self.x_fifo.append(x_f)
-            if len(self.x_fifo) <= self.lookahead_frames:
-                self._x_apply_buf[0, f].fill(0.0)
-                emit_flags[f] = False
-            else:
-                self._x_apply_buf[0, f] = self.x_fifo.pop(0)
-                emit_flags[f] = True
+        result = self._infer()
+        names = ("delta_vm_ri", "delta_vs_ri") if self.channels == 2 else ("delta_ri",)
+        delta = np.stack([result[k].reshape(b, self.n_bins, 2) for k in names])
+        frames = np.fft.irfft(delta[..., 0] + 1j * delta[..., 1], n=self.n_fft, axis=-1)
+        frames = frames.astype(np.float32) * self.win
+        corrections = np.zeros_like(aligned)
+        for f in range(warmup, b):
+            self.ola_delta += frames[:, f]
+            corrections[f] = self.ola_delta[:, :h] * self.inv_env
+            self.ola_delta[:, :-h] = self.ola_delta[:, h:]
+            self.ola_delta[:, -h:] = 0
+        return self._synthesize(aligned, corrections, gains, result)
 
-        # 2. Single ONNXRuntime execution for all `B` frames (640 ms)
-        if self.use_cuda_iobinding:
-            self._gpu_in["x_in_ri"].update_inplace(self._x_in_buf)
-            self._gpu_in["x_apply_ri"].update_inplace(self._x_apply_buf)
-            self._gpu_in["rope_cos"].update_inplace(self._rc_buf)
-            self._gpu_in["rope_sin"].update_inplace(self._rs_buf)
-            self._run_cuda_step()
-            delta_ri = self._gpu_out_small[self.out_names[0]].numpy()
-        else:
-            feeds: dict[str, np.ndarray] = {
-                "x_in_ri": self._x_in_buf,
-                "x_apply_ri": self._x_apply_buf,
-                "rope_cos": self._rc_buf,
-                "rope_sin": self._rs_buf,
-            }
-            L = self.n_layers
-            for i in range(L):
-                feeds[f"conv_{i}"] = self.convs[i]
-                feeds[f"ssm_{i}"] = self.ssms[i]
-            for j in range(self.n_attn):
-                feeds[f"k_cache_{j}"] = self.ks[j]
-                feeds[f"v_cache_{j}"] = self.vs[j]
-                feeds[f"kv_valid_{j}"] = self.vals[j]
-            outs = self.sess.run(self.out_names, feeds)
-            delta_ri = outs[0]
-            for i in range(L):
-                self.convs[i] = outs[1 + i]
-                self.ssms[i] = outs[1 + L + i]
-            kv_base = 1 + 2 * L
-            for j in range(self.n_attn):
-                self.ks[j] = outs[kv_base + 3 * j]
-                self.vs[j] = outs[kv_base + 3 * j + 1]
-                self.vals[j] = outs[kv_base + 3 * j + 2]
-
-        # 3. Exact causal iSTFT + OLA synthesis across all `B` frames
-        out = np.zeros(need, dtype=np.float32)
-        for f in range(B):
-            if not emit_flags[f]:
-                continue
-            delta_c = delta_ri[0, f, :, 0] + 1j * delta_ri[0, f, :, 1]
-            frame_t = np.fft.irfft(delta_c, n=self.n_fft).astype(np.float32) * self.win
-            self.ola_delta += frame_t
-            out_delta = self.ola_delta[:self.hop_samples] * self.inv_env
-            self.ola_delta[:-self.hop_samples] = self.ola_delta[self.hop_samples:]
-            self.ola_delta[-self.hop_samples:] = 0.0
-            out[f * self.hop_samples : (f + 1) * self.hop_samples] = self._blend(
-                raw_aligned_blk[f], out_delta, gains[f]
-            )
-        return out
-
-    def step_10ms(self, frame_480: np.ndarray) -> np.ndarray:
-        """Process one 10 ms mono frame (160 samples at 16 kHz or 480 samples at 48 kHz) causally.
-
-        Returns:
-            Float32 NumPy array of length `hop_samples` containing the isolated speech frame
-            (aligned to `algorithmic_delay_samples`).
-        """
+    def step_10ms(self, frame_480):
+        """Process one native 10 ms hop. Stereo uses (480, 2)."""
         if self.is_block_mode:
-            raise RuntimeError(
-                f"Loaded model is a Block-{self.block_frames} ({self.block_frames * 10} ms/call) ONNX. "
-                "Use process_array()/process_file()/step_block(), or load variant='fp16'/'int8' for 10 ms step_10ms() streaming."
-            )
+            raise RuntimeError(f"Use step_block() with this Block-{self.block_frames} graph")
+        return self._step(frame_480)
 
-        c = np.asarray(frame_480, dtype=np.float32).reshape(-1)
-        if c.size < self.hop_samples:
-            c = np.pad(c, (0, self.hop_samples - c.size))
-        elif c.size > self.hop_samples:
-            c = c[:self.hop_samples]
+    def step_block(self, block_samples):
+        """Process one block of block_frames * hop_samples samples per channel."""
+        if not self.is_block_mode:
+            raise RuntimeError("Use step_10ms() with a single-frame graph")
+        return self._step(block_samples)
 
-        c, aligned_gain = self._guard(c)
-        c_win = np.concatenate([self.c_hist, c])
-        self.c_hist = c_win[self.hop_samples:].copy()
-        mic_spec = np.fft.rfft(c_win * self.win, n=self.n_fft).astype(np.complex64)
-        x_f = np.stack([mic_spec.real, mic_spec.imag], axis=-1).astype(np.float32)
-        self._x_in_buf[0, 0] = x_f
+    def flush(self):
+        """Drain the delayed tail of a native stream, then reset its temporal state."""
+        stride = self.hop_samples * self.block_frames
+        n = self.algorithmic_delay_samples if self.frame_pos else 0
+        zeros = np.zeros((stride, 2) if self.channels == 2 else stride, np.float32)
+        chunks = [self._step(zeros) for _ in range(math.ceil(n / stride))]
+        self.reset()
+        if self.channels == 2:
+            return tuple(np.concatenate([zeros[:0]] + [pair[i] for pair in chunks])[:n] for i in range(2))
+        return np.concatenate([zeros[:0]] + chunks)[:n]
 
-        self.raw_fifo[:-self.hop_samples] = self.raw_fifo[self.hop_samples:]
-        self.raw_fifo[-self.hop_samples:] = c
-        raw_aligned = self.raw_fifo[:self.hop_samples].copy()
 
-        ang = (float(self.frame_pos) * self.inv_freq_f64) % (2.0 * math.pi)
-        self._rc_buf[0] = np.cos(ang).astype(np.float32)
-        self._rs_buf[0] = np.sin(ang).astype(np.float32)
-        self.frame_pos += 1
+class VoiceIsolator(_StreamingModel):
+    """16 or 48 kHz voice isolation and Heavy SE with optional input gain control."""
 
-        self.x_fifo.append(x_f)
-        if len(self.x_fifo) <= self.lookahead_frames:
-            self._x_apply_buf.fill(0.0)
-            emit = False
-        else:
-            self._x_apply_buf[0, 0] = self.x_fifo.pop(0)
-            emit = True
+    def _step(self, samples):
+        x = np.asarray(samples, np.float32).reshape(-1)
+        n = self.hop_samples * self.block_frames
+        if x.size < n:
+            x = np.pad(x, (0, n - x.size))
+        return self._process(x[:n][None, :])
 
-        L = self.n_layers
-        kv_base = 1 + 2 * L
-
-        if self.use_cuda_iobinding:
-            self._gpu_in["x_in_ri"].update_inplace(self._x_in_buf)
-            self._gpu_in["x_apply_ri"].update_inplace(self._x_apply_buf)
-            self._gpu_in["rope_cos"].update_inplace(self._rc_buf)
-            self._gpu_in["rope_sin"].update_inplace(self._rs_buf)
-            self._run_cuda_step()
-
-            delta_ri = self._gpu_out_small[self.out_names[0]].numpy()
-            for i in range(L):
-                u_cur = self._gpu_out_small[self.out_names[1 + i]].numpy()
-                self.convs[i][:, :, :-1] = self.convs[i][:, :, 1:]
-                self.convs[i][:, :, -1] = u_cur
-                self._gpu_in[f"conv_{i}"].update_inplace(self.convs[i])
-            for j in range(self.n_attn):
-                sj = self.slots[j]
-                self.ks[j][:, :, sj : sj + 1, :] = self._gpu_out_small[self.out_names[kv_base + 2 * j]].numpy()
-                self.vs[j][:, :, sj : sj + 1, :] = self._gpu_out_small[self.out_names[kv_base + 2 * j + 1]].numpy()
-                self.vals[j][0, 0, 0, sj] = 1.0
-                self.slots[j] = (sj + 1) % self.w_pasts[j]
-                self._gpu_in[f"k_cache_{j}"].update_inplace(self.ks[j])
-                self._gpu_in[f"v_cache_{j}"].update_inplace(self.vs[j])
-                self._gpu_in[f"kv_valid_{j}"].update_inplace(self.vals[j])
-        else:
-            feeds: dict[str, np.ndarray] = {
-                "x_in_ri": self._x_in_buf,
-                "x_apply_ri": self._x_apply_buf,
-                "rope_cos": self._rc_buf,
-                "rope_sin": self._rs_buf,
-            }
-            for i in range(L):
-                feeds[f"conv_{i}"] = self.convs[i]
-                feeds[f"ssm_{i}"] = self.ssms[i]
-            for j in range(self.n_attn):
-                feeds[f"k_cache_{j}"] = self.ks[j]
-                feeds[f"v_cache_{j}"] = self.vs[j]
-                feeds[f"kv_valid_{j}"] = self.vals[j]
-
-            outs = self.sess.run(self.out_names, feeds)
-            delta_ri = outs[0]
-
-            for i in range(L):
-                self.convs[i][:, :, :-1] = self.convs[i][:, :, 1:]
-                self.convs[i][:, :, -1] = outs[1 + i]
-                self.ssms[i] = outs[1 + L + i]
-
-            for j in range(self.n_attn):
-                sj = self.slots[j]
-                self.ks[j][:, :, sj : sj + 1, :] = outs[kv_base + 2 * j]
-                self.vs[j][:, :, sj : sj + 1, :] = outs[kv_base + 2 * j + 1]
-                self.vals[j][0, 0, 0, sj] = 1.0
-                self.slots[j] = (sj + 1) % self.w_pasts[j]
-
-        if not emit:
-            return np.zeros(self.hop_samples, dtype=np.float32)
-
-        delta_c = delta_ri[0, :, 0] + 1j * delta_ri[0, :, 1]
-        frame_t = np.fft.irfft(delta_c, n=self.n_fft).astype(np.float32) * self.win
-        self.ola_delta += frame_t
-        out_delta = self.ola_delta[:self.hop_samples] * self.inv_env
-        self.ola_delta[:-self.hop_samples] = self.ola_delta[self.hop_samples:]
-        self.ola_delta[-self.hop_samples:] = 0.0
-        return self._blend(raw_aligned, out_delta, aligned_gain)
+    def _synthesize(self, raw, correction, gains, result):
+        gain = np.concatenate(gains) if self.input_gain_guard else None
+        return self._blend(raw.reshape(-1), correction.reshape(-1), gain)
 
     def process_array(
         self,
@@ -871,18 +655,18 @@ class VoiceIsolator:
 
         if self.is_block_mode:
             B = self.block_frames
-            n_blocks = int(math.ceil(min_frames / float(B)))
+            n_blocks = math.ceil(min_frames / float(B))
             total_samples = n_blocks * B * self.hop_samples
             xp = np.pad(native, (0, total_samples - n_native))
             blk_stride = B * self.hop_samples
-            chunks = [
-                self.step_block(xp[b * blk_stride : (b + 1) * blk_stride])
-                for b in range(n_blocks)
-            ]
+            chunks = [self.step_block(xp[b * blk_stride : (b + 1) * blk_stride]) for b in range(n_blocks)]
         else:
             total_samples = min_frames * self.hop_samples
             xp = np.pad(native, (0, total_samples - n_native))
-            chunks = [self.step_10ms(xp[off : off + self.hop_samples]) for off in range(0, xp.size, self.hop_samples)]
+            chunks = [
+                self.step_10ms(xp[off : off + self.hop_samples])
+                for off in range(0, xp.size, self.hop_samples)
+            ]
 
         all_samples = np.concatenate(chunks)
         delay = self.algorithmic_delay_samples
@@ -922,14 +706,17 @@ class VoiceIsolator:
             staging = Path(tmp) / ("output" + dst.suffix)
             with sf.SoundFile(src) as source:
                 sr, frames = source.samplerate, len(source)
-                out_sr = output_sample_rate if output_sample_rate is not None else (
-                    sr if preserve_sample_rate else self.sample_rate
+                out_sr = (
+                    output_sample_rate
+                    if output_sample_rate is not None
+                    else (sr if preserve_sample_rate else self.sample_rate)
                 )
                 up = StreamingResampler(sr, self.sample_rate)
                 down = StreamingResampler(self.sample_rate, out_sr)
                 expected = (frames * out_sr + sr - 1) // sr
                 count = 0
                 with sf.SoundFile(staging, "w", samplerate=out_sr, channels=1, subtype="PCM_16") as sink:
+
                     def blocks():
                         for arr in source.blocks(blocksize=block_samples, dtype="float32", always_2d=True):
                             yield up.push(arr.mean(axis=1))
@@ -939,7 +726,7 @@ class VoiceIsolator:
 
                     def write(samples):
                         nonlocal count
-                        data = samples[:expected - count]
+                        data = samples[: expected - count]
                         if len(data):
                             if not np.isfinite(data).all():
                                 raise FloatingPointError("Non-finite enhanced audio")
@@ -968,7 +755,7 @@ class VoiceIsolator:
             if end:
                 out = np.empty(end, dtype=np.float32)
                 for off in range(0, end, stride):
-                    out[off:off + stride] = step(x[off:off + stride])
+                    out[off : off + stride] = step(x[off : off + stride])
                 cut = min(skip, end)
                 skip -= cut
                 if cut < end:
@@ -981,11 +768,11 @@ class VoiceIsolator:
         blocks = (hops + self.block_frames - 1) // self.block_frames
         padded = np.pad(carry, (0, blocks * stride - len(carry)))
         for off in range(0, padded.size, stride):
-            out = step(padded[off:off + stride])
+            out = step(padded[off : off + stride])
             cut = min(skip, stride)
             skip -= cut
             if off + cut < needed:
-                yield out[cut:needed - off]
+                yield out[cut : needed - off]
 
     def process_file(
         self,

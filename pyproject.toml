@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harmochrono"
-version = "1.1.0"
-description = "Streaming 16 and 48 kHz voice isolation with ONNX Runtime"
+version = "1.2.0"
+description = "Streaming voice cleaning, stereo music separation and target speaker extraction with ONNX Runtime"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

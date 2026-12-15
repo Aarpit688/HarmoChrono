@@ -452,10 +452,12 @@ export class StereoSepWeb {
         const vr = vm - vs;
         const ml = mRaw + sRaw;
         const mr = mRaw - sRaw;
-        this._vocL[hopStart + i] = vl;
-        this._vocR[hopStart + i] = vr;
-        this._accL[hopStart + i] = ml - vl;
-        this._accR[hopStart + i] = mr - vr;
+        const svl = Number.isFinite(vl) ? vl : 0.0;
+        const svr = Number.isFinite(vr) ? vr : 0.0;
+        this._vocL[hopStart + i] = svl;
+        this._vocR[hopStart + i] = svr;
+        this._accL[hopStart + i] = ml - svl;
+        this._accR[hopStart + i] = mr - svr;
       }
       this.olaVm.copyWithin(0, H);
       this.olaVm.fill(0.0, this.nFFT - H);
@@ -576,10 +578,12 @@ export class StereoSepWeb {
       const vr = vm - vs;
       const ml = mRaw + sRaw;
       const mr = mRaw - sRaw;
-      this._vocL[i] = vl;
-      this._vocR[i] = vr;
-      this._accL[i] = ml - vl;
-      this._accR[i] = mr - vr;
+      const svl = Number.isFinite(vl) ? vl : 0.0;
+      const svr = Number.isFinite(vr) ? vr : 0.0;
+      this._vocL[i] = svl;
+      this._vocR[i] = svr;
+      this._accL[i] = ml - svl;
+      this._accR[i] = mr - svr;
     }
     this.olaVm.copyWithin(0, H);
     this.olaVm.fill(0.0, this.nFFT - H);

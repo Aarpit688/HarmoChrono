@@ -20,9 +20,9 @@
 
 </div>
 
-## HarmoChrono Studio v1.0.0
+## HarmoChrono Studio
 
-Use the [Chrome extension](chrome_extension/README.md) on a playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. Studio downloads [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/ec6bfd3a121a8869eebb41ed5497626d6cca96ad) on demand and runs them locally with WebGPU or WebAssembly.
+Use the [Chrome extension v1.1.0](chrome_extension/README.md) on a playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. Studio downloads [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) on demand and runs them locally with WebGPU or WebAssembly.
 
 | Tool | What you can do | Audio |
 |---|---|---|
@@ -34,21 +34,18 @@ In Chrome, use **Hold to hear original** for an instant comparison or replay the
 
 ## Python quick start
 
-For voice isolation in a Python app, install the ONNX Runtime SDK. Use `base` or `pro` at 48 kHz, and `base_16k` or `pro_16k` for speech recognition.
+The **v1.2.0 SDK** runs all nine presets locally without PyTorch. Install from this checkout for the new commands. The PyPI release `1.1.0` supports the original four voice presets.
 
 ```bash
-pip install harmochrono
-harmochrono clean noisy.wav clean.wav --model base --device cpu
+python -m pip install .
+harmochrono clean noisy.wav clean.wav --model se_base_48k
+harmochrono separate song.wav --output-dir stems/
+harmochrono lock meeting.wav speaker.wav --reference voice.wav --mode keep
 ```
 
-```python
-from harmochrono import VoiceIsolator
+Use `harmochrono models` to list presets and `harmochrono bench --model sep_base_48k --device cpu` to measure your device.
 
-isolator = VoiceIsolator.from_pretrained("base_16k", variant="int8", device="cpu")
-isolator.process_file_streaming("call.wav", "clean.wav", output_sample_rate=16000)
-```
-
-[Streaming API](docs/STREAMING.md) · [CLI and GPU examples](docs/USAGE.md) · [Pipecat](integrations/pipecat/harmochrono_filter.py) · [LiveKit Agents](integrations/livekit/livekit-plugins-harmochrono/README.md) · [Microphone example](examples/stream_microphone.py)
+[Python examples](docs/USAGE.md#music-and-speaker-selection) · [Streaming API](docs/STREAMING.md) · [CLI and GPU examples](docs/USAGE.md) · [Pipecat](integrations/pipecat/harmochrono_filter.py) · [LiveKit Agents](integrations/livekit/livekit-plugins-harmochrono/README.md) · [Microphone example](examples/stream_microphone.py)
 
 ## Performance at a glance
 
@@ -72,7 +69,7 @@ An RTF below 1 means processing keeps up with playback on average. Browser buffe
 ## Licensing & Attribution
 
 - [Apache 2.0](LICENSE) covers the source code, runtime and integrations.
-- [CC BY-NC-SA 4.0](WEIGHTS_LICENSE.md) covers the pretrained HarmoChrono weights. See the [model card](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/ec6bfd3a121a8869eebb41ed5497626d6cca96ad) for the speaker encoder and individual artifacts.
+- [CC BY-NC-SA 4.0](WEIGHTS_LICENSE.md) covers the pretrained HarmoChrono weights. See the [model card](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) for the speaker encoder and individual artifacts.
 
 > [!NOTE]
 > 🚀 **Commercial Use Roadmap** — For the next release, we aim to retrain HarmoChrono from scratch using only commercially permissible datasets, with the goal of making the new model weights available for both personal and commercial use.

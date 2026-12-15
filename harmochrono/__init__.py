@@ -1,4 +1,4 @@
-"""HarmoChrono: 16/48 kHz streaming voice isolator (pure ONNXRuntime + NumPy)."""
+"""HarmoChrono streaming speech, music and speaker extraction."""
 
 from .runtime import (
     DEFAULT_MODELS,
@@ -7,14 +7,17 @@ from .runtime import (
     SAMPLE_RATE,
     VoiceIsolator,
 )
-
-__version__ = "1.1.0"
+from .separation import MusicSeparator
+from .version import __version__
+from .voice_lock import VoiceLock
 
 __all__ = [
     "DEFAULT_MODELS",
     "HOP_SAMPLES",
     "N_FFT",
     "SAMPLE_RATE",
+    "MusicSeparator",
     "VoiceIsolator",
+    "VoiceLock",
     "__version__",
 ]

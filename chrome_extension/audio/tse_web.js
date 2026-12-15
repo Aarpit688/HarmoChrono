@@ -771,7 +771,7 @@ export class TSEWeb {
       const hopStart = f * HOP;
       for (let i = 0; i < HOP; i++) {
         const v = this._rawAlignedBlock[hopStart + i] + this.wet * this.olaDelta[i] * this.invEnv[i];
-        out[hopStart + i] = v > 1.0 ? 1.0 : v < -1.0 ? -1.0 : v;
+        out[hopStart + i] = Number.isFinite(v) ? (v > 1.0 ? 1.0 : v < -1.0 ? -1.0 : v) : 0.0;
       }
       this.olaDelta.copyWithin(0, HOP);
       this.olaDelta.fill(0.0, N_FFT - HOP);
@@ -902,7 +902,7 @@ export class TSEWeb {
     const out = new Float32Array(HOP);
     for (let i = 0; i < HOP; i++) {
       const v = this._rawAligned[i] + this.wet * this.olaDelta[i] * this.invEnv[i];
-      out[i] = v > 1.0 ? 1.0 : v < -1.0 ? -1.0 : v;
+      out[i] = Number.isFinite(v) ? (v > 1.0 ? 1.0 : v < -1.0 ? -1.0 : v) : 0.0;
     }
     this.olaDelta.copyWithin(0, HOP);
     this.olaDelta.fill(0.0, N_FFT - HOP);

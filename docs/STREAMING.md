@@ -1,8 +1,8 @@
 # Streaming at 16 and 48 kHz
 
-The HarmoChrono SDK supports native 16 kHz and 48 kHz streaming graphs (`base`, `pro`, `base_16k`, `pro_16k`), as well as local ONNX files via `VoiceIsolator.from_onnx`.
+The SDK supports mono voice cleaning at 16 or 48 kHz, stereo music separation at 48 kHz and mono Voice Lock at 16 kHz. See [presets and file examples](USAGE.md#music-and-speaker-selection).
 
-## Process a long file
+## Process a long speech file
 
 ```python
 from harmochrono import VoiceIsolator
@@ -42,7 +42,31 @@ For a particular graph, inspect `iso.algorithmic_delay_ms`. Account separately f
 - `attenuation_limit_db` is an optional upper bound on the wet blend. At 12 dB it retains a dry fraction of roughly 25%. The actual acoustic attenuation depends on the correlation between the input and the correction.
 - `input_gain_guard` uses earlier hops to estimate a smooth input gain. It removes that gain on the corresponding delayed output. It defaults to false. Always compare quiet speech, pauses and competing voices on the target device before enabling it.
 
-Foreground selection uses acoustic cues. A quiet speaker may be suppressed if they sound like a background voice. There is no speaker registration or identity check.
+VoiceIsolator uses acoustic cues and may suppress a quiet speaker. Choose Voice Lock to condition on an enrolled speaker.
+
+## Stateful stereo and speaker streams
+
+```python
+from harmochrono import MusicSeparator, VoiceLock
+
+sep = MusicSeparator.from_pretrained("sep_base_48k")
+# In a live loop, provide 480 stereo frames per call.
+vocals, backing = sep.step_10ms(stereo_frames)
+practice = sep.remix(vocals, backing, vocal_gain=0.35)
+
+lock = VoiceLock.from_pretrained()
+lock.enroll("speaker.wav")
+lock.set_mode("mute")
+# Provide 160 mono samples per call.
+out = lock.step_10ms(mono_samples)
+print(lock.activity_label, lock.activity[-1])
+```
+
+Use floats in the range −1 to 1 with stereo shape `(480, 2)`. Accumulate arbitrary packets until a full hop is ready. A graph with B frames consumes B hops together via `step_block`. The reported `streaming_delay_ms` includes the first hop's extra wait for B − 1 hops. The signal offset is always `algorithmic_delay_samples`. Do not trim the additional block wait from a file.
+
+At end of stream, zero-pad the last partial hop or block, append `flush()` once and drop the initial signal offset. Trim to the original sample count. Stereo returns a pair of tails. The file and array APIs already handle these steps. Both `flush()` and `reset()` preserve enrollment. Use `clear_enrollment()` to forget it. A mode or speaker change starts a fresh stream.
+
+`activity` contains one sigmoid probability per 10 ms frame in the last call. It measures the target speaker in Keep mode and the output voice activity in Mute and Neutral. The activity signal is separate from the waveform.
 
 ## Local voice agent replay
 

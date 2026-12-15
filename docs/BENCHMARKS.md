@@ -4,6 +4,25 @@
 
 The browser tests measure processing speed. The quality tables use separate evaluations for voice isolation, music separation and speaker extraction. Higher SDR, PESQ, DNSMOS and NISQA scores are better. Lower word error rate (WER) and real-time factor (RTF) are better.
 
+## Python SDK v1.2.0 streaming
+
+Intel Core Ultra 9 285K on Linux, Python 3.12.3, ONNX Runtime 1.32.0 CPU, INT8, four intra-op threads, one inter-op thread. Each preset ran 100 warm-up hops, a reset and 6,000 timed calls to `step_10ms`. Audio was looped in memory from the Studio samples (baby crying, Mallory, Vietnamese overlap). These runs used [snapshot 7e4eb9a](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b). Timing excludes model loading, enrollment, device I/O and resampling.
+
+| Preset | p50 ms | p95 ms | p99 ms | RTF | Calls over 10 ms |
+|---|---:|---:|---:|---:|---:|
+| `se_base_48k` | 5.360 | 5.531 | 5.636 | 0.5383 | 0 |
+| `se_pro_48k` | 8.285 | 9.063 | 9.438 | 0.8468 | 0 |
+| `sep_base_48k` | 5.780 | 5.917 | 5.984 | 0.5794 | 0 |
+| `sep_pro_48k` | 8.905 | 9.021 | 9.097 | 0.8915 | 0 |
+| `tse_16k` Keep | 5.400 | 5.529 | 5.619 | 0.5413 | 0 |
+
+Use Base for live music if your audio pipeline also needs CPU time for other effects. Pro had less than 1 ms to spare at p99 in this run. The CLI reports the audio framing delay separately. Supply native-rate audio to reproduce the timing protocol, or omit `--input` for synthetic audio.
+
+```bash
+harmochrono bench --model sep_base_48k --input stereo48.wav --device cpu --threads 4 --warmup 100 --frames 6000
+harmochrono bench --model tse_16k --reference voice.wav --input mix16.wav --device cpu --threads 4 --warmup 100 --frames 6000
+```
+
 ## Browser performance
 
 Chrome 144 on Linux, NVIDIA RTX 3060, WebGPU FP32. Each row covers 60 seconds of audio after warm-up. Times are in milliseconds. The p50, p95 and p99 columns divide block execution time by the number of 10 ms hops in each block. An overrun means a block took longer than its audio duration.
@@ -19,7 +38,7 @@ B4 collects four hops and B8 collects eight. At 16 kHz, moving from B4 to B8 add
 
 [Raw runs](../chrome_extension/tests/p0_bench/p0_sustained_60s.json) · [Test setup](../chrome_extension/tests/p0_bench/P0_BENCHMARK_REPORT.md) · [Test your device](../chrome_extension/README.md#reading-live-performance)
 
-The [Voice Lock integration test](../chrome_extension/tests/e2e/e2e_results.json) recorded 0.617 RTF, 5.88 ms median per hop and zero underruns over 19 processed blocks. This shorter run used B8 with a 120 ms algorithmic delay.
+The [Voice Lock integration test](../chrome_extension/tests/e2e/e2e_results.json) recorded 0.620 RTF, 5.98 ms median per hop and zero underruns over 19 processed blocks. This shorter run used B8 with a 120 ms algorithmic delay.
 
 ## Music separation
 

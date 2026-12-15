@@ -156,3 +156,25 @@ def test_real_graph_dry_timeline_and_rate_switch(model_env):
         assert len(x) == len(y)
         np.testing.assert_allclose(y, np.clip(np.round(expected*32768), -32768, 32767), atol=1, rtol=0)
     proc._close()
+
+
+def test_speaker_selection(tmp_path):
+    import soundfile as sf
+    from pathlib import Path
+
+    folder = os.getenv("HARMOCHRONO_TEST_V12")
+    if not folder:
+        pytest.skip("Set HARMOCHRONO_TEST_V12 to a v1.2 snapshot")
+    root = Path(folder)
+    reference = tmp_path / "speaker.wav"
+    rng = np.random.default_rng(14)
+    sf.write(reference, rng.normal(0, .1, 16000), 16000)
+    proc = BVC(model="tse_16k", mode="mute", onnx_path=root / "tse_16k/model_int8.onnx",
+               encoder_path=root / "speakers/campp_192.onnx", reference=reference, threads=1)
+    packet = frame(rng.integers(-3000, 3000, 4800), 48000)
+    assert proc.isolator.mode == "mute"
+    y = proc._process(packet)
+    assert y.samples_per_channel == 4800 and np.any(np.frombuffer(y.data, dtype=np.int16))
+    proc._close()
+    with pytest.raises(ValueError, match="Enroll"):
+        proc.isolator.step_10ms(np.zeros(160))

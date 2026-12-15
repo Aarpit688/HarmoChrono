@@ -37,16 +37,21 @@ function buildManifest() {
   for (const entry of MODEL_CATALOG) {
     const variants = {};
     for (const prec of ["fp32", "fp16"]) {
-      const fileName = entry.precision?.[prec];
-      if (!fileName) continue;
+      const name = entry.precision?.[prec];
+      if (!name) continue;
+      // Several unrelated models export identically named block graphs.
+      const scoped = `${entry.id}--${name}`;
+      const fileName = fs.existsSync(path.join(BENCH_DIR, scoped)) ? scoped : name;
       const fullPath = path.join(BENCH_DIR, fileName);
       if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        const digest = sha256File(fullPath);
+        if (fileName === name && digest !== entry.sha256?.[prec]) continue;
         const stat = fs.statSync(fullPath);
         variants[prec] = {
           fileName,
           url: `/models/${encodeURIComponent(fileName)}`,
           sizeBytes: stat.size,
-          sha256: sha256File(fullPath),
+          sha256: digest,
         };
       }
     }

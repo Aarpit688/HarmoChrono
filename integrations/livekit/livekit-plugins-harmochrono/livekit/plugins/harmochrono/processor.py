@@ -10,6 +10,7 @@ from livekit import rtc
 
 from harmochrono import VoiceIsolator
 from harmochrono.audio import StreamingResampler
+from harmochrono.speech import load_speech_model
 
 
 class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
@@ -47,6 +48,9 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
         sample_rate: int | None = None,
         attenuation_limit_db: float | None = None,
         input_gain_guard: bool = False,
+        reference: str | Path | None = None,
+        mode: str = "keep",
+        encoder_path: str | Path | None = None,
     ) -> None:
         self._enabled = bool(enabled)
         self._closed = False
@@ -55,35 +59,22 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
         resolved_variant = variant
         if resolved_variant is None:
             dev_low = device.strip().lower()
-            resolved_variant = "fp16" if (dev_low.startswith("cuda") or dev_low.startswith("tensorrt")) else "int8"
+            resolved_variant = "fp16" if (dev_low.startswith(("cuda", "tensorrt"))) else "int8"
 
-        if onnx_path is not None:
-            self._isolator = VoiceIsolator.from_onnx(
-                onnx_path,
-                threads=threads,
-                device=device,
-                cuda_graph=cuda_graph,
-                suppression_level=suppression_level,
-                attenuation_limit_db=attenuation_limit_db,
-                input_gain_guard=input_gain_guard,
-            )
-        else:
-            self._isolator = VoiceIsolator.from_pretrained(
-                model_id=model or ("pro_16k" if sample_rate == 16000 else "pro"),
-                variant=resolved_variant,
-                threads=threads,
-                device=device,
-                cuda_graph=cuda_graph,
-                suppression_level=suppression_level,
-                attenuation_limit_db=attenuation_limit_db,
-                input_gain_guard=input_gain_guard,
-            )
-
-        if self._isolator.is_block_mode:
-            raise ValueError(
-                "LiveKit real-time FrameProcessor requires a 1-frame (10 ms) streaming ONNX "
-                "variant ('int8', 'fp16', 'fp32', or 'int4'), not a Block-64 model."
-            )
+        self._isolator = load_speech_model(
+            model or ("pro_16k" if sample_rate == 16000 else "pro"),
+            onnx_path=onnx_path,
+            variant=resolved_variant,
+            threads=threads,
+            device=device,
+            cuda_graph=cuda_graph,
+            suppression_level=suppression_level,
+            attenuation_limit_db=attenuation_limit_db,
+            input_gain_guard=input_gain_guard,
+            reference=reference,
+            mode=mode,
+            encoder_path=encoder_path,
+        )
 
         self._pending = np.zeros(0, dtype=np.float32)
         self._out_buf = np.zeros(0, dtype=np.float32)
@@ -180,9 +171,9 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
             end = buf.size // hop * hop
             self._pending = buf[end:].copy()
             if end:
-                processed = np.concatenate([
-                    self._isolator.step_10ms(buf[i:i + hop]) for i in range(0, end, hop)
-                ])
+                processed = np.concatenate(
+                    [self._isolator.step_10ms(buf[i : i + hop]) for i in range(0, end, hop)]
+                )
                 self._out_buf = np.concatenate([self._out_buf, self._output_converter.push(processed)])
 
             if self._out_buf.size < n_spc:
@@ -206,6 +197,8 @@ class HarmoChronoProcessor(rtc.FrameProcessor[rtc.AudioFrame]):
         with self._lock:
             self._closed = True
             self._reset_locked()
+            if hasattr(self._isolator, "clear_enrollment"):
+                self._isolator.clear_enrollment()
 
 
 def BVC(
@@ -221,6 +214,9 @@ def BVC(
     sample_rate: int | None = None,
     attenuation_limit_db: float | None = None,
     input_gain_guard: bool = False,
+    reference: str | Path | None = None,
+    mode: str = "keep",
+    encoder_path: str | Path | None = None,
 ) -> HarmoChronoProcessor:
     """Create a self-hosted HarmoChrono Background Voice Cancellation (BVC) processor.
 
@@ -239,6 +235,9 @@ def BVC(
         sample_rate=sample_rate,
         attenuation_limit_db=attenuation_limit_db,
         input_gain_guard=input_gain_guard,
+        reference=reference,
+        mode=mode,
+        encoder_path=encoder_path,
     )
 
 

@@ -1,16 +1,53 @@
-# Voice isolation with the Python SDK
+# HarmoChrono Python SDK v1.2.0
 
 [Back to HarmoChrono](../README.md) · [Streaming API](STREAMING.md) · [Browser tools](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
 ## Installation
 
 ```bash
-pip install harmochrono
+# From the repository root
+python -m pip install .
 # Optional: NVIDIA CUDA / TensorRT acceleration (Ubuntu / Windows)
-pip install "harmochrono[gpu]"
-# Optional: scipy polyphase resampling
-pip install "harmochrono[resample]"
+python -m pip install ".[gpu]"
+harmochrono models
 ```
+
+## Music and speaker selection
+
+| Python API | CLI | Presets |
+|---|---|---|
+| `VoiceIsolator` | `clean` | `base`, `pro`, `base_16k`, `pro_16k`, `se_base_48k`, `se_pro_48k` |
+| `MusicSeparator` | `separate` | `sep_base_48k`, `sep_pro_48k` |
+| `VoiceLock` | `lock` | `tse_16k` |
+
+```bash
+harmochrono clean street.wav clean.wav --model se_base_48k
+harmochrono separate music.wav --output-dir stems --mix karaoke.wav --vocal-gain 0
+harmochrono lock call.wav keep.wav --reference speaker.wav --mode keep
+harmochrono lock call.wav mute.wav --reference speaker.wav --mode mute
+harmochrono lock call.wav all.wav --mode neutral
+harmochrono bench --model tse_16k --reference speaker.wav --device cpu --threads 4
+```
+
+```python
+from harmochrono import MusicSeparator, VoiceLock
+
+sep = MusicSeparator.from_pretrained("sep_base_48k", device="cpu")
+sep.process_file("song.wav", vocals="vocals.wav", accompaniment="music.wav",
+                 mix="practice.wav", vocal_gain=0.35, music_gain=1.0)
+
+lock = VoiceLock.from_pretrained("tse_16k", device="cpu")
+lock.enroll("speaker.wav")
+lock.process_file_streaming("call.wav", "speaker_only.wav", mode="keep")
+lock.process_file_streaming("call.wav", "others.wav", mode="mute")
+lock.clear_enrollment()
+```
+
+Music separation expects channels-last audio. A mono input is duplicated. The two float WAV files retain the source rate and length. The backing track is the source minus the aligned vocals. The SDK keeps both stems unclipped so they sum to the original. Reduce gains before playback if the mix exceeds full scale.
+
+Give Voice Lock 2–5 seconds of clear speech from one person. The SDK accepts references between 0.25 and 30 seconds. It loads CAM++ on first audio enrollment and keeps the embedding in memory. For offline use, supply `VoiceLock.from_onnx("tse_16k/model_int8.onnx", encoder_path="speakers/campp_192.onnx")`. The CLI accepts `--onnx` and `--encoder` for the same files. A precomputed CAM++ vector can be set via `lock.set_embedding(vector)`. Neutral mode works without enrollment. The model can leak competing voices, particularly in reverberant rooms. Do not use it to authenticate a speaker.
+
+Use `revision=` in Python or `--revision` on the CLI to select a model snapshot. The loader uses the same snapshot for the config, audio graph and encoder. Supported variants depend on the preset. They include `int8`, `fp16`, `fp32`, `int4`, `int8_stem`, `webgpu_b4_fp16`, `webgpu_b4_fp32`, `webgpu_b8_fp16`, `webgpu_b8_fp32` and `block64_fp16`. The WebGPU names identify exported graphs. Python still uses its selected ONNX Runtime provider.
 
 ## Command line
 
@@ -43,7 +80,7 @@ harmochrono bench --model pro --variant block64_fp16 --device cuda
 import numpy as np
 from harmochrono import VoiceIsolator, HOP_SAMPLES
 
-# CPU real-time 10 ms streaming (no PyTorch! Presets: "pro", "base", "pro_16k", "base_16k")
+# CPU real-time 10 ms streaming for voice isolation
 iso = VoiceIsolator.from_pretrained("pro", variant="int8", device="cpu", threads=4)
 clean_wav, sr = iso.process_file("noisy.wav", "clean.wav")
 
@@ -69,6 +106,9 @@ clean_frame_480 = iso.step_10ms(frame_480)
 | Pro · 48 kHz | 480 | 2,048 | 46 | 8 | 52.67 ms |
 | Base · 16 kHz | 160 | 640 | 30 | 6 | 50.00 ms |
 | Pro · 16 kHz | 160 | 640 | 30 | 8 | 50.00 ms |
+| Heavy SE Base / Pro | 480 | 2,048 | 46 | 6 / 8 | 52.67 ms |
+| Music Base / Pro | 480 per channel | 2,048 | 46 | 6 / 8 | 52.67 / 72.67 ms |
+| Voice Lock | 160 | 640 | 30 | 6 | 50.00 ms |
 
 <details>
 <summary>How a frame moves through Pro at 48 kHz</summary>
