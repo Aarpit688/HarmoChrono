@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>HarmoChrono Studio P0 — Pure WebGPU (Zero-Softplus / Zero-Conv) Real Chrome Benchmark</title>
+<style>
+  body { font-family: monospace; background: #0f1117; color: #e2e8f0; padding: 20px; }
+  pre { white-space: pre-wrap; font-size: 13px; }
+</style>
+</head>
+<body>
+<h2>HarmoChrono Studio — P0 Pure WebGPU Benchmark (Zero-Softplus + Zero-Conv)</h2>
+<pre id="out">Starting pure-WebGPU suite...</pre>
+<script type="module">
+  const out = document.getElementById("out");
+  const log = (s) => { out.textContent += "\n" + s; console.log(s); };
+  const params = new URLSearchParams(location.search);
+  const hops = Number(params.get("hops") || 320);
+  const warmup = Number(params.get("warmup") || 32);
+  const onlyRaw = params.get("only");
+  const only = onlyRaw ? onlyRaw.split(",").filter(Boolean) : null;
+
+  const SUITE = [
+    // Track A SE 16k Base (Pure WebGPU, 0 Softplus, 0 Conv)
+    { id: "se_base_16k_wgpu_b1",  kind: "se",  sr: 16000, la: 2, blockF: 1, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_16k_wgpu_b1_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_16k_wgpu_b2",  kind: "se",  sr: 16000, la: 2, blockF: 2, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_16k_wgpu_b2_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_16k_wgpu_b4",  kind: "se",  sr: 16000, la: 2, blockF: 4, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_16k_wgpu_b4_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_16k_wgpu_b4_gc", kind: "se", sr: 16000, la: 2, blockF: 4, stateCarry: true, graphCapture: true,  url: "/.bench_models/se_base_16k_wgpu_b4_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_16k_wgpu_b8",  kind: "se",  sr: 16000, la: 2, blockF: 8, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_16k_wgpu_b8_fp32.onnx",  provider: "webgpu", threads: 1 },
+
+    // Track A SE 48k Base (Pure WebGPU)
+    { id: "se_base_48k_wgpu_b1",  kind: "se",  sr: 48000, la: 2, blockF: 1, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_48k_wgpu_b1_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_48k_wgpu_b2",  kind: "se",  sr: 48000, la: 2, blockF: 2, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_48k_wgpu_b2_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_48k_wgpu_b4",  kind: "se",  sr: 48000, la: 2, blockF: 4, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_48k_wgpu_b4_fp32.onnx",  provider: "webgpu", threads: 1 },
+    { id: "se_base_48k_wgpu_b8",  kind: "se",  sr: 48000, la: 2, blockF: 8, stateCarry: true, graphCapture: false, url: "/.bench_models/se_base_48k_wgpu_b8_fp32.onnx",  provider: "webgpu", threads: 1 },
+
+    // Track A SE 48k Pro (Pure WebGPU)
+    { id: "se_pro_48k_wgpu_b4",   kind: "se",  sr: 48000, la: 2, blockF: 4, stateCarry: true, graphCapture: false, url: "/.bench_models/se_pro_48k_wgpu_b4_fp32.onnx",   provider: "webgpu", threads: 1 },
+    { id: "se_pro_48k_wgpu_b8",   kind: "se",  sr: 48000, la: 2, blockF: 8, stateCarry: true, graphCapture: false, url: "/.bench_models/se_pro_48k_wgpu_b8_fp32.onnx",   provider: "webgpu", threads: 1 },
+
+    // Track B Music Sep 48k Base Stereo L2 (Pure WebGPU)
+    { id: "sep_base_48k_wgpu_b1", kind: "sep", sr: 48000, la: 2, blockF: 1, stateCarry: true, graphCapture: false, url: "/.bench_models/sep_base_48k_wgpu_b1_fp32.onnx", provider: "webgpu", threads: 1 },
+    { id: "sep_base_48k_wgpu_b2", kind: "sep", sr: 48000, la: 2, blockF: 2, stateCarry: true, graphCapture: false, url: "/.bench_models/sep_base_48k_wgpu_b2_fp32.onnx", provider: "webgpu", threads: 1 },
+    { id: "sep_base_48k_wgpu_b4", kind: "sep", sr: 48000, la: 2, blockF: 4, stateCarry: true, graphCapture: false, url: "/.bench_models/sep_base_48k_wgpu_b4_fp32.onnx", provider: "webgpu", threads: 1 },
+    { id: "sep_base_48k_wgpu_b4_gc", kind: "sep", sr: 48000, la: 2, blockF: 4, stateCarry: true, graphCapture: true, url: "/.bench_models/sep_base_48k_wgpu_b4_fp32.onnx", provider: "webgpu", threads: 1 },
+    { id: "sep_base_48k_wgpu_b8", kind: "sep", sr: 48000, la: 2, blockF: 8, stateCarry: true, graphCapture: false, url: "/.bench_models/sep_base_48k_wgpu_b8_fp32.onnx", provider: "webgpu", threads: 1 },
+  ];
+
+  function runOneInFreshWorker(cfg) {
+    return new Promise((resolve) => {
+      const w = new Worker("./bench_worker.js", { type: "module" });
+      w.onerror = (e) => { w.terminate(); resolve({ envInfo: null, result: { id: cfg.id, error: String(e.message || e) } }); };
+      w.onmessage = (ev) => {
+        if (ev.data.type === "single_done") {
+          w.terminate();
+          resolve(ev.data);
+        }
+      };
+      w.postMessage({ singleCfg: cfg, hops, warmup });
+    });
+  }
+
+  const cases = only ? SUITE.filter((c) => only.includes(c.id)) : SUITE;
+  const results = [];
+  let envInfo = null;
+  for (const cfg of cases) {
+    log(`Running ${cfg.id} (B=${cfg.blockF}, gc=${cfg.graphCapture})...`);
+    const outObj = await runOneInFreshWorker(cfg);
+    if (!envInfo && outObj.envInfo) envInfo = outObj.envInfo;
+    results.push(outObj.result);
+    log("  -> " + JSON.stringify(outObj.result));
+    try {
+      await fetch("/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(outObj.result),
+      });
+    } catch (_) {}
+  }
+  await fetch("/result", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ envInfo, results }),
+  });
+  log("ALL DONE.");
+</script>
+</body>
+</html>

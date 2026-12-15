@@ -18,3 +18,9 @@ venv/
 !media-kit/audio/*.flac
 !integrations/web_audioworklet/presets/*.wav
 .DS_Store
+
+# Chrome Extension local dev caches
+chrome_extension/.bench_models/
+chrome_extension/node_modules/
+chrome_extension/vendor/ort/
+chrome_extension/dist/

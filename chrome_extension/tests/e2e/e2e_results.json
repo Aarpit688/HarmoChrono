@@ -1,0 +1,158 @@
+{
+  "allPassed": true,
+  "envInfo": {
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/144.0.0.0 Safari/537.36",
+    "crossOriginIsolated": true,
+    "sharedArrayBuffer": true,
+    "hardwareConcurrency": 12,
+    "webgpu": true,
+    "deviceInfo": {
+      "webgpu": true,
+      "shaderF16": false,
+      "adapterInfo": {
+        "vendor": "nvidia",
+        "architecture": "ampere",
+        "device": "",
+        "description": ""
+      },
+      "hardwareConcurrency": 12,
+      "crossOriginIsolated": true,
+      "sharedArrayBuffer": true,
+      "recommended": {
+        "tier": "webgpu_fp32",
+        "precision": "fp32",
+        "voiceCleanModelId": "se_base_16k_b8",
+        "musicSepModelId": "sep_base_48k_b8",
+        "voiceLockModelId": "tse_base_16k_b8",
+        "summary": "WebGPU FP32 detected — verified 60s real-time soak (Base 16k B8 RTF ~0.48x, Sep 48k B8 RTF ~0.77x)."
+      }
+    }
+  },
+  "results": [
+    {
+      "name": "core_dsp_modules",
+      "pass": true,
+      "ms": 10,
+      "details": {
+        "resampRms": 0.351,
+        "limiterPeak": 0.96,
+        "limiterMinGain": 0.64,
+        "wavBytes": 8236
+      }
+    },
+    {
+      "name": "tse_enrollment_qa_and_fbank",
+      "pass": true,
+      "ms": 53.3,
+      "details": {
+        "badges": {
+          "good": "GOOD",
+          "quiet": "TOO_QUIET",
+          "short": "TOO_SHORT",
+          "clipping": "CLIPPING",
+          "noisy": "HIGH_NOISE_OR_OVERLAP"
+        },
+        "fbankShape": [
+          298,
+          80
+        ],
+        "cmnMaxAbsMean": 1.03e-7
+      }
+    },
+    {
+      "name": "indexeddb_cache_and_sha256",
+      "pass": true,
+      "ms": 4701.1,
+      "details": {
+        "seMb": 44.39,
+        "seSha8": "6459ee8a",
+        "sepMb": 55.06,
+        "sepSha8": "e23520ae",
+        "tseMb": 53.22,
+        "tseSha8": "95d82bbe",
+        "badHashRejected": true
+      }
+    },
+    {
+      "name": "e2e_voice_clean_16k_b8",
+      "pass": true,
+      "ms": 4053.1,
+      "details": {
+        "provider": "webgpu",
+        "gpuResidentState": true,
+        "algorithmicDelayMs": 120,
+        "hopP50Ms": 4.94,
+        "rtf": 0.513,
+        "blocksProcessed": 19,
+        "underruns": 0,
+        "maxRmsIn": 0.2744,
+        "maxRmsOut": 0.2381,
+        "enrollSamples": 48000,
+        "replaySamples": 48000,
+        "offlineSamples": 19200,
+        "offlineRms": 0.0186,
+        "offlineRtf": 0.543
+      }
+    },
+    {
+      "name": "e2e_stereo_music_sep_48k_b8",
+      "pass": true,
+      "ms": 3682.8,
+      "details": {
+        "provider": "webgpu",
+        "gpuResidentState": true,
+        "algorithmicDelayMs": 122.67,
+        "hopP50Ms": 7.74,
+        "rtf": 0.795,
+        "blocksProcessed": 19,
+        "underruns": 0,
+        "maxRmsIn": 0.2748,
+        "maxRmsOut": 0.2722,
+        "enrollSamples": 48000,
+        "replaySamples": 48000,
+        "vocRms": 0.0557,
+        "accRms": 0.149,
+        "workerCompErr": 1.86e-8,
+        "returnedCompErr": 2.98e-8,
+        "offlineRtf": 0.895
+      }
+    },
+    {
+      "name": "e2e_voice_lock_tse_16k_b8",
+      "pass": true,
+      "ms": 4548.7,
+      "details": {
+        "provider": "webgpu",
+        "gpuResidentState": true,
+        "algorithmicDelayMs": 120,
+        "hopP50Ms": 5.88,
+        "rtf": 0.617,
+        "blocksProcessed": 19,
+        "underruns": 0,
+        "maxRmsIn": 0.2744,
+        "maxRmsOut": 0.1228,
+        "enrollSamples": 48000,
+        "replaySamples": 48000,
+        "camppNorm": 1,
+        "keepRms": 0.0187,
+        "muteRms": 0.0366,
+        "keepVsMuteDiffRms": 0.0225,
+        "offlineRtf": 0.691
+      }
+    },
+    {
+      "name": "sidepanel_ui_clean_load",
+      "pass": true,
+      "ms": 398.5,
+      "details": {
+        "imagesLoaded": 1,
+        "canvasDims": "327x68",
+        "modeTabs": 4,
+        "drawerModels": 5,
+        "consoleErrors": 0,
+        "pageErrors": 0
+      }
+    }
+  ],
+  "missingAssets": []
+}

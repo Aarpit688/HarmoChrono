@@ -1,0 +1,1661 @@
+/**
+ * HarmoChrono Studio — Side Panel UI Controller (Phases P1–P4).
+ *
+ * Features:
+ *   - 60fps Dual Waveform Canvas Visualizer (IN lavender vs OUT mint from scalar Worklet telemetry)
+ *   - Full state hydration on reopen (`tabTitle`, preset, sliders, TSE state, telemetry)
+ *   - First-Run Auto Device Optimization card with 1-click "Apply Recommended"
+ *   - Phase P3 Voice Lock UI (Grab Last 3s, Upload 3s Clip, Enrollment QA badge, Audition, Keep/Mute/Neutral, honest TSAD LED)
+ *   - Local Audio Sandbox Tester (drop/select user's own .wav/.mp3 -> process with exact loaded WebGPU engine -> live A/B -> WAV export)
+ *   - 1-Click Local Dev Model Server sync + manual Reset State icon button
+ */
+
+import { CAMPP_SPEAKER_ENCODER, MODEL_CATALOG, getModelEntry, getModelsByMode } from "../models/model_registry.js";
+import {
+  clearAllCachedModels,
+  deleteCachedModel,
+  downloadAndCacheModel,
+  listCachedModels,
+  putCachedModel,
+} from "../models/model_manager.js";
+import { encodeWavPcm16, packPcm16Base64, unpackPcm16Base64 } from "../audio/wav_encoder.js";
+import { evaluateEnrollmentClip } from "../audio/enrollment_qa.js";
+import { getTsadDisplayLabel } from "../audio/tse_web.js";
+
+const $ = (id) => document.getElementById(id);
+const HAS_CHROME_RUNTIME = typeof globalThis.chrome !== "undefined" && !!globalThis.chrome.runtime?.sendMessage;
+const OPT_STORAGE_KEY = "hc_device_opt_done_v1";
+const desktopLinux = navigator.userAgentData?.platform === "Linux" ||
+  (!navigator.userAgentData && /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent));
+
+const ui = {
+  optCard: $("opt-card"),
+  optTierBadge: $("opt-tier-badge"),
+  optHwPills: $("opt-hw-pills"),
+  optSummary: $("opt-summary"),
+  optRecs: $("opt-recs"),
+  btnApplyOpt: $("btn-apply-opt"),
+  btnDismissOpt: $("btn-dismiss-opt"),
+
+  consoleCard: $("console-card"),
+  captureBadge: $("capture-badge"),
+  tabTitle: $("tab-title"),
+  btnPower: $("btn-power"),
+  powerLabel: document.querySelector(".power-label"),
+  btnCapture: $("btn-capture"),
+  btnStop: $("btn-stop"),
+  waveCanvas: $("wave-canvas"),
+  lblDbIn: $("lbl-db-in"),
+  lblDbOut: $("lbl-db-out"),
+  meterIn: $("meter-in"),
+  meterOut: $("meter-out"),
+  alertBox: $("alert-box"),
+
+  modeTabs: Array.from(document.querySelectorAll(".mode-tab")),
+  panelVoiceClean: $("panel-voice-clean"),
+  panelMusicSep: $("panel-music-sep"),
+  panelVoiceLock: $("panel-voice-lock"),
+  panelSandbox: $("panel-sandbox"),
+
+  selSeModel: $("sel-se-model"),
+  rngWet: $("rng-wet"),
+  valWet: $("val-wet"),
+  btnLoadSe: $("btn-load-se"),
+  seCacheBadge: $("se-cache-badge"),
+
+  presetBtns: Array.from(document.querySelectorAll(".preset-btn")),
+  rngVocals: $("rng-vocals"),
+  valVocals: $("val-vocals"),
+  rngMusic: $("rng-music"),
+  valMusic: $("val-music"),
+  btnLoadSep: $("btn-load-sep"),
+  sepCacheBadge: $("sep-cache-badge"),
+
+  // Voice Lock P3
+  tseModelBadge: $("tse-model-badge"),
+  tseStatusNote: $("tse-status-note"),
+  btnTseGrab: $("btn-tse-grab"),
+  btnTseUpload: $("btn-tse-upload"),
+  fileTseClip: $("file-tse-clip"),
+  tseQaBox: $("tse-qa-box"),
+  tseClipSrc: $("tse-clip-src"),
+  tseQaBadge: $("tse-qa-badge"),
+  tseQaMsg: $("tse-qa-msg"),
+  tseQaMetrics: $("tse-qa-metrics"),
+  btnTseAudition: $("btn-tse-audition"),
+  btnTseLock: $("btn-tse-lock"),
+  btnTseClear: $("btn-tse-clear"),
+  tseModeBtns: Array.from(document.querySelectorAll(".seg-btn[data-tse-mode]")),
+  tseTsadLed: $("tse-tsad-led"),
+  tseTsadLabel: $("tse-tsad-label"),
+  tseTsadPct: $("tse-tsad-pct"),
+  tseTsadBar: $("tse-tsad-bar"),
+  btnLoadTse: $("btn-load-tse"),
+  tseCacheBadge: $("tse-cache-badge"),
+
+  // Local Audio Sandbox
+  sandboxDrop: $("sandbox-drop"),
+  sandboxFileName: $("sandbox-file-name"),
+  sandboxFileMeta: $("sandbox-file-meta"),
+  fileSandbox: $("file-sandbox"),
+  btnSandboxRun: $("btn-sandbox-run"),
+  sandboxStatus: $("sandbox-status"),
+  sandboxPlayer: $("sandbox-player"),
+  sandboxAbBtns: $("sandbox-ab-btns"),
+  btnSandboxPlay: $("btn-sandbox-play"),
+  sandboxProgFill: $("sandbox-prog-fill"),
+  sandboxTime: $("sandbox-time"),
+  sandboxExportBtns: $("sandbox-export-btns"),
+
+  btnCompare: $("btn-compare"),
+  btnReplayProc: $("btn-replay-proc"),
+  btnReplayOrig: $("btn-replay-orig"),
+  btnBackLive: $("btn-back-live"),
+
+  telBackend: $("tel-backend"),
+  btnResetState: $("btn-reset-state"),
+  telDelay: $("tel-delay"),
+  telInfer: $("tel-infer"),
+  telBuf: $("tel-buf"),
+  telRtf: $("tel-rtf"),
+  telUnder: $("tel-under"),
+  telLim: $("tel-lim"),
+
+  btnDrawer: $("btn-drawer"),
+  btnCloseDrawer: $("btn-close-drawer"),
+  drawer: $("drawer"),
+  deviceSummary: $("device-summary"),
+  btnMicroBench: $("btn-micro-bench"),
+  btnShowOpt: $("btn-show-opt"),
+  btnClearVoiceDrawer: $("btn-clear-voice-drawer"),
+  btnClearCache: $("btn-clear-cache"),
+  benchOutput: $("bench-output"),
+  inpDevUrl: $("inp-dev-url"),
+  btnDevSync: $("btn-dev-sync"),
+  devSyncStatus: $("dev-sync-status"),
+  modelList: $("model-list"),
+  fileImport: $("file-import"),
+};
+
+let currentState = null;
+let cachedMap = new Map();
+let pendingImportModelId = null;
+let currentMode = "voice_clean";
+let initialHydrated = false;
+let optDismissed = false;
+let pendingModel = null;
+let sandboxBusy = false;
+let engineNotice = "";
+const labModel = $("lab-model");
+const toolNames = { voice_clean: "Voice Clean", music_sep: "Music Splitter", voice_lock: "Voice Lock" };
+
+// Static cover art only. Activity in the live graph always comes from the worklet.
+for (let i = 0; i < 28; i++) {
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  const y = 22 + i * 1.65;
+  path.setAttribute("d", `M-4 ${y} C75 ${y + 76 - i * 5} 104 ${-60 + i * 6} 178 ${56 - i} S278 ${145 - i * 7} 364 ${y - 5}`);
+  path.setAttribute("stroke", i < 14 ? "#cfbaff" : "#88efd0");
+  $("engraving").append(path);
+}
+
+function paintRange(el) {
+  const progress = (Number(el.value) - Number(el.min)) / (Number(el.max) - Number(el.min));
+  el.style.setProperty("--fill", progress * 100 + "%");
+}
+for (const el of document.querySelectorAll('input[type="range"]')) {
+  el.addEventListener("input", () => paintRange(el));
+  paintRange(el);
+}
+
+// Local preview fallback state when opened outside chrome.runtime (e.g. automated UI check)
+let localTseClip = null;
+let localTseQa = null;
+let localTseMode = 1.0;
+
+// Local Sandbox state
+let sandboxInput = null; // { name, sampleRate, left, right, duration }
+let sandboxResult = null; // { kind, modelId, sampleRate, aL, aR, bL, bR, rtf, totalMs, audioSec, maxComplementErr }
+let sandboxAudioCtx = null;
+let sandboxSrcA = null;
+let sandboxSrcB = null;
+let sandboxGainA = null;
+let sandboxGainB = null;
+let sandboxPlaying = false;
+let sandboxPlayStart = 0;
+let sandboxListenMode = "clean"; // clean | original | karaoke | acapella | mix
+let sandboxProgRaf = 0;
+let sandboxPosition = 0;
+let sandboxRevision = 0;
+let decodeRevision = 0;
+const labVocals = $("lab-vocals");
+const labMusic = $("lab-music");
+
+// --- 60fps Dual Waveform Visualizer (Zero extra audio buffer copies!) ---
+const WAVE_HISTORY = 128;
+const waveInHist = new Float32Array(WAVE_HISTORY);
+const waveOutHist = new Float32Array(WAVE_HISTORY);
+let waveTargetIn = 0;
+let waveTargetOut = 0;
+let waveSmoothIn = 0;
+let waveSmoothOut = 0;
+let waveLastPush = 0;
+let waveRafId = 0;
+
+function rmsToNorm(rms) {
+  if (!rms || rms < 1e-5) return 0;
+  const db = 20 * Math.log10(rms);
+  return Math.max(0, Math.min(1, (db + 55) / 55));
+}
+
+function rmsToDbLabel(rms) {
+  if (!rms || rms < 1e-5) return "-∞";
+  const db = 20 * Math.log10(rms);
+  return `${Math.max(-60, db).toFixed(0)} dB`;
+}
+
+function drawWaveform(ts) {
+  const canvas = ui.waveCanvas;
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(200, Math.round(rect.width || 360));
+  const cssH = Math.max(50, Math.round(rect.height || 68));
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Smooth interpolation at 60fps toward latest scalar telemetry
+  const alpha = 0.28;
+  waveSmoothIn += (waveTargetIn - waveSmoothIn) * alpha;
+  waveSmoothOut += (waveTargetOut - waveSmoothOut) * alpha;
+  if (!currentState?.capturing) {
+    waveTargetIn *= 0.85;
+    waveTargetOut *= 0.85;
+  }
+
+  // Advance scrolling envelope ring ~30 cols/sec so 128 cols ~ 4.2s visible window
+  if (ts - waveLastPush >= 33) {
+    waveLastPush = ts;
+    waveInHist.copyWithin(0, 1);
+    waveOutHist.copyWithin(0, 1);
+    waveInHist[WAVE_HISTORY - 1] = waveSmoothIn;
+    waveOutHist[WAVE_HISTORY - 1] = waveSmoothOut;
+  }
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  // Studio recessed backdrop + subtle reference lines
+  ctx.fillStyle = "#0a1114";
+  ctx.fillRect(0, 0, cssW, cssH);
+  const midY = cssH * 0.5;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(cssH * 0.25) + 0.5);
+  ctx.lineTo(cssW, Math.round(cssH * 0.25) + 0.5);
+  ctx.moveTo(0, Math.round(cssH * 0.75) + 0.5);
+  ctx.lineTo(cssW, Math.round(cssH * 0.75) + 0.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.11)";
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(midY) + 0.5);
+  ctx.lineTo(cssW, Math.round(midY) + 0.5);
+  ctx.stroke();
+
+  const drawRibbon = (hist, strokeColor, fillColor) => {
+    const maxAmp = midY - 4;
+    const stepX = cssW / (WAVE_HISTORY - 1);
+    ctx.beginPath();
+    for (let i = 0; i < WAVE_HISTORY; i++) {
+      const x = i * stepX;
+      const y = midY - hist[i] * maxAmp;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = WAVE_HISTORY - 1; i >= 0; i--) {
+      const x = i * stepX;
+      const y = midY + hist[i] * maxAmp;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = fillColor;
+    ctx.fill();
+
+    // Top and bottom envelope contour strokes
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < WAVE_HISTORY; i++) {
+      const x = i * stepX;
+      const y = midY - hist[i] * maxAmp;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < WAVE_HISTORY; i++) {
+      const x = i * stepX;
+      const y = midY + hist[i] * maxAmp;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+
+  // IN = lavender (#c9b9ff), OUT = mint (#80efd0)
+  drawRibbon(waveInHist, "rgba(201, 185, 255, 0.85)", "rgba(201, 185, 255, 0.16)");
+  drawRibbon(waveOutHist, "rgba(128, 239, 208, 0.95)", "rgba(128, 239, 208, 0.22)");
+  ctx.restore();
+
+  // Keep running at 60fps while capturing or decaying back to flatline
+  let maxEnergy = waveSmoothIn + waveSmoothOut;
+  for (let i = 0; i < WAVE_HISTORY; i += 8) maxEnergy += waveInHist[i] + waveOutHist[i];
+  if (currentState?.capturing || maxEnergy > 0.005) {
+    waveRafId = requestAnimationFrame(drawWaveform);
+  } else {
+    waveRafId = 0;
+  }
+}
+
+function kickWaveformLoop() {
+  if (!waveRafId) {
+    waveRafId = requestAnimationFrame(drawWaveform);
+  }
+}
+
+// --- Extension IPC Helpers ---
+async function bgRpc(msg) {
+  if (!HAS_CHROME_RUNTIME) return { ok: false, error: "Preview mode (extension runtime unavailable)" };
+  try {
+    return await chrome.runtime.sendMessage({ ...msg, target: "background" });
+  } catch (err) {
+    showAlert(err.message);
+    return { ok: false, error: err.message };
+  }
+}
+
+async function offscreenRpc(payload) {
+  return await bgRpc({ type: "forward_offscreen", payload });
+}
+
+async function storageGet(key) {
+  try {
+    if (globalThis.chrome?.storage?.local) {
+      const res = await chrome.storage.local.get(key);
+      return res?.[key];
+    }
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function storageSet(key, val) {
+  try {
+    if (globalThis.chrome?.storage?.local) {
+      await chrome.storage.local.set({ [key]: val });
+    } else {
+      localStorage.setItem(key, String(val));
+    }
+  } catch (_) {}
+}
+
+function showAlert(text) {
+  for (const box of [ui.alertBox, $("drawer-alert")]) {
+    box.textContent = text || "";
+    box.classList.toggle("hidden", !text);
+  }
+}
+
+function populateSePresets() {
+  const seModels = getModelsByMode("voice_clean");
+  ui.selSeModel.innerHTML = "";
+  for (const m of MODEL_CATALOG) {
+    const option = new Option(m.shortName, m.id);
+    if (m.recommended && m.kind === "se") option.selected = true;
+    labModel.append(option);
+  }
+  for (const m of seModels) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = `${m.shortName} (${m.algorithmicDelayMs}ms)`;
+    if (m.recommended) opt.selected = true;
+    ui.selSeModel.appendChild(opt);
+  }
+}
+
+async function refreshCacheList() {
+  const items = await listCachedModels();
+  cachedMap = new Map(items.map((it) => [it.id, it]));
+  renderModelDrawer();
+  renderCacheBadges();
+}
+
+function needsVoice(entry) {
+  const tse = currentState?.tse;
+  return entry?.kind === "tse" && tse?.modeSign !== 0 && !tse?.enrolled;
+}
+
+function renderCacheBadges() {
+  const loaded = currentState?.modelLoaded?.id;
+  const busy = !!pendingModel || !!currentState?.loadingModel || sandboxBusy;
+  const entries = [
+    [ui.selSeModel.value, ui.seCacheBadge, ui.btnLoadSe],
+    ["sep_base_48k_b8", ui.sepCacheBadge, ui.btnLoadSep],
+    ["tse_base_16k_b8", ui.tseCacheBadge, ui.btnLoadTse],
+  ];
+  for (const [id, badge, btn] of entries) {
+    const entry = getModelEntry(id);
+    if (!entry) continue;
+    const active = loaded === id;
+    const needsEncoder = entry.requiresSpeakerEncoder && !cachedMap.has(CAMPP_SPEAKER_ENCODER.id);
+    const cached = cachedMap.has(id) && !needsEncoder;
+    const size = (cachedMap.has(id) ? 0 : entry.approxSizeMb[currentState?.deviceInfo?.shaderF16 ? "fp16" : "fp32"]) +
+      (needsEncoder ? CAMPP_SPEAKER_ENCODER.approxSizeMb : 0);
+    const canEnable = !needsVoice(entry) && currentState?.capturing && (!currentState.enabled || currentState.failSafe);
+    badge.textContent = active ? "Loaded" : cached ? "On device" : "≈ " + Math.ceil(size) + " MB";
+    badge.className = "badge" + (active || cached ? " ok" : "");
+    const name = toolNames[entry.mode];
+    btn.textContent = pendingModel === id ? "Preparing…" : active ? (canEnable ? "Turn on " + name : name + " ready")
+      : cached ? "Load " + name : "Download " + name;
+    btn.disabled = busy || (active && !canEnable);
+  }
+  ui.tseModelBadge.textContent = currentState?.tse?.enrolled ? "Voice locked" : "16 kHz";
+  ui.selSeModel.disabled = busy;
+  labModel.disabled = busy;
+  ui.btnSandboxRun.disabled = !sandboxInput || busy;
+  ui.btnSandboxRun.textContent = sandboxBusy ? "Processing…" :
+    (labModel.value === loaded || cachedMap.has(labModel.value)) ? "Process file" : "Download model & process";
+  ui.btnTseGrab.disabled = !currentState?.capturing || sandboxBusy;
+  ui.tseModeBtns.forEach(btn => { btn.disabled = sandboxBusy; });
+  ui.btnTseUpload.disabled = sandboxBusy;
+  ui.btnTseGrab.title = currentState?.capturing ? "Use the last three seconds" : "Capture a tab first";
+  ui.btnPower.disabled = busy || !currentState?.capturing || !loaded || needsVoice(getModelEntry(loaded));
+  if (currentState?.capturing && needsVoice(getModelEntry(loaded))) {
+    $("quick-tip").textContent = "Lock a voice sample or select Clean all to start.";
+  }
+  for (const btn of ui.modelList.querySelectorAll("button")) btn.disabled = busy;
+}
+
+function renderModelDrawer() {
+  ui.modelList.innerHTML = "";
+  for (const m of MODEL_CATALOG) {
+    const cached = cachedMap.get(m.id);
+    const loaded = currentState?.modelLoaded?.id === m.id;
+    const hasRemote = !!(m.remoteUrls?.fp16 || m.remoteUrls?.fp32);
+    const item = document.createElement("div");
+    item.className = "model-item";
+    const sizeText = cached
+      ? `${(cached.sizeBytes / 1048576).toFixed(1)} MB · ${cached.precision.toUpperCase()} · sha256:${cached.sha256.slice(0, 8)}`
+      : `HF v1.2 · FP16 ${m.approxSizeMb.fp16} MB / FP32 ${m.approxSizeMb.fp32} MB`;
+    const rtfText = "WebGPU";
+    const badgeCls = loaded || cached ? "ok" : "warn";
+    const badgeLbl = loaded ? "Loaded" : cached ? "Cached" : "Available";
+
+    item.innerHTML = `
+      <div class="model-item-top">
+        <span class="model-item-name">${m.name}</span>
+        <span class="badge ${badgeCls}">${badgeLbl}</span>
+      </div>
+      <div class="model-item-meta mono">Delay ${m.algorithmicDelayMs} ms · ${rtfText} · ${sizeText}</div>
+      <div class="model-item-btns">
+        ${!cached && hasRemote ? `<button class="btn-chip" data-act="download" data-id="${m.id}">Download</button>` : ""}
+        ${cached ? `<button class="btn-chip" data-act="activate" data-id="${m.id}">Load</button>` : ""}
+        <button class="btn-chip" data-act="import" data-id="${m.id}">Import .onnx</button>
+        ${cached ? `<button class="btn-chip" data-act="delete" data-id="${m.id}">Delete</button>` : ""}
+      </div>
+    `;
+    ui.modelList.appendChild(item);
+  }
+}
+
+function renderOptimizerCard(info, forceShow = false) {
+  if (!info) return;
+  if (!forceShow && optDismissed) return;
+  ui.optCard.classList.remove("hidden");
+
+  const rec = info.recommended || {
+    tier: info.webgpu ? (info.shaderF16 ? "webgpu_fp16" : "webgpu_fp32") : "cpu_only",
+    precision: info.shaderF16 ? "fp16" : "fp32",
+    voiceCleanModelId: "se_base_16k_b8",
+    musicSepModelId: "sep_base_48k_b8",
+    summary: info.webgpu
+      ? "WebGPU ready for real-time audio enhancement and stereo music separation."
+      : "WebGPU unavailable — enable hardware acceleration for real-time models.",
+  };
+
+  ui.optTierBadge.textContent =
+    rec.tier === "webgpu_fp16" ? "WEBGPU FP16" : rec.tier === "webgpu_fp32" ? "WEBGPU FP32" : "CPU ONLY";
+  ui.optTierBadge.className = "badge " + (info.webgpu ? "ok" : "warn");
+
+  const pills = [
+    { txt: `WebGPU: ${info.webgpu ? "Yes" : "No"}`, cls: info.webgpu ? "hi" : "warn" },
+    { txt: `shader-f16: ${info.shaderF16 ? "Yes" : "No"}`, cls: info.shaderF16 ? "hi" : "" },
+    { txt: `CPU: ${info.hardwareConcurrency}T`, cls: "" },
+    { txt: `SAB: ${info.sharedArrayBuffer ? "Yes" : "No"}`, cls: info.sharedArrayBuffer ? "hi" : "" },
+  ];
+  ui.optHwPills.innerHTML = pills.map((p) => `<span class="hw-pill ${p.cls}">${p.txt}</span>`).join("");
+  ui.optSummary.textContent = rec.summary;
+  ui.optRecs.textContent = "Suggested preset · Base 16 kHz · " + rec.precision.toUpperCase();
+}
+
+function renderDeviceInfo(info) {
+  if (!info) return;
+  const gpuLabel = info.webgpu
+    ? `${info.adapterInfo?.vendor || "GPU"} (${info.adapterInfo?.architecture || "WebGPU"})${info.shaderF16 ? " · FP16" : " · FP32"}`
+    : "Unavailable (WASM fallback)";
+  ui.deviceSummary.textContent =
+    `WebGPU:       ${gpuLabel}\n` +
+    `CPU threads:  ${info.hardwareConcurrency} · SAB: ${info.sharedArrayBuffer ? "Yes" : "No"}\n` +
+    `Suggested preset: Base 16 kHz`;
+  renderOptimizerCard(info, false);
+}
+
+function renderTseState(tse) {
+  if (!tse) return;
+  const modeSign = typeof tse.modeSign === "number" ? tse.modeSign : localTseMode;
+  for (const btn of ui.tseModeBtns) {
+    const active = Number(btn.dataset.tseMode) === modeSign;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  }
+
+  // Honest TSAD LED label per Plan v2 Section 2.6
+  const label = tse.tsadLabel || getTsadDisplayLabel(modeSign);
+  ui.tseTsadLabel.textContent = label;
+  const pct = Math.round(Math.max(0, Math.min(1, tse.tsadProb || 0)) * 100);
+  ui.tseTsadPct.textContent = `${pct}%`;
+  ui.tseTsadBar.style.width = `${pct}%`;
+  ui.tseTsadLed.classList.toggle("active", !!tse.tsadActive || pct >= 50);
+
+  const qa = tse.qa || localTseQa;
+  if (qa) {
+    ui.tseQaBox.classList.remove("hidden", "pass", "warn", "fail");
+    ui.tseQaBox.classList.add(qa.status);
+    ui.tseClipSrc.textContent = `${tse.clipSource || "Reference Clip"} (${tse.clipSeconds || qa.metrics.totalSec}s)`;
+    ui.tseQaBadge.textContent = qa.badge;
+    ui.tseQaBadge.className = "badge " + (qa.status === "pass" ? "ok" : qa.status === "warn" ? "warn" : "bad");
+    ui.tseQaMsg.textContent = qa.message;
+    const m = qa.metrics;
+    ui.tseQaMetrics.textContent =
+      `Active ${m.activeSec}s/${m.totalSec}s · RMS ${m.rmsDb} dB · SNR ${m.snrDb} dB · Stab ${m.stabilityScore}`;
+  } else {
+    ui.tseQaBox.classList.add("hidden");
+  }
+
+  const clipReady = !!tse.clipReady || !!localTseClip;
+  const canLock = clipReady && qa && qa.status !== "fail" && modeSign !== 0;
+  ui.btnTseAudition.disabled = !clipReady;
+  ui.btnTseLock.disabled = !canLock || tse.enrolled || !!pendingModel || sandboxBusy;
+  ui.btnTseLock.textContent = tse.enrolled ? "Locked" : "Lock voice";
+  ui.btnTseClear.disabled = !clipReady && !tse.enrolled;
+}
+
+function renderState(st) {
+  if (!st) return;
+  const previous = currentState;
+  if (sandboxResult?.kind === "tse" && previous?.tse &&
+      (previous.tse.modeSign !== st.tse.modeSign || previous.tse.enrolled !== st.tse.enrolled)) {
+    invalidateFileResult();
+    previewInput();
+    ui.sandboxStatus.textContent = "Voice settings changed. Process the file again.";
+  }
+  currentState = st;
+  document.body.classList.toggle("live", st.capturing);
+  ui.consoleCard.classList.toggle("capturing", st.capturing);
+  if (previous?.capturing && !st.capturing) {
+    releaseCompare();
+    waveInHist.fill(0);
+    waveOutHist.fill(0);
+    waveSmoothIn = waveSmoothOut = 0;
+  }
+
+  // Hydrate persisted tabTitle, sliders, mode, and preset when Side Panel reopens!
+  ui.tabTitle.textContent = st.capturing ? st.tabTitle || "Current tab" : "Tab audio";
+  ui.tabTitle.title = ui.tabTitle.textContent;
+  if (!initialHydrated) {
+    initialHydrated = true;
+    if (st.mode && ["voice_clean", "music_sep", "voice_lock"].includes(st.mode)) {
+      setModeTab(st.mode);
+    }
+    if (st.modelId && getModelEntry(st.modelId)?.mode === "voice_clean") {
+      ui.selSeModel.value = st.modelId;
+    }
+  }
+  if (document.activeElement !== ui.rngWet && typeof st.wet === "number") {
+    const wp = Math.round(st.wet * 100);
+    ui.rngWet.value = String(wp);
+    ui.valWet.textContent = `${wp}%`;
+  }
+  if (document.activeElement !== ui.rngVocals && typeof st.vocalGain === "number") {
+    const vp = Math.round(st.vocalGain * 100);
+    ui.rngVocals.value = String(vp);
+    ui.valVocals.textContent = `${vp}%`;
+  }
+  if (document.activeElement !== ui.rngMusic && typeof st.musicGain === "number") {
+    const mp = Math.round(st.musicGain * 100);
+    ui.rngMusic.value = String(mp);
+    ui.valMusic.textContent = `${mp}%`;
+  }
+  [ui.rngWet, ui.rngVocals, ui.rngMusic].forEach(paintRange);
+  if (st.sepPreset) {
+    ui.presetBtns.forEach((b) => b.classList.toggle("active", b.dataset.preset === st.sepPreset));
+  }
+
+  if (initialHydrated && !previous && st.compareOriginal) {
+    offscreenRpc({ type: "set_params", compareOriginal: false });
+  }
+  const isOn = st.capturing && st.enabled && !!st.modelLoaded && !st.failSafe;
+  ui.consoleCard.classList.toggle("on", isOn);
+  ui.btnPower.setAttribute("aria-checked", String(isOn));
+  ui.powerLabel.textContent = st.loadingModel ? "LOAD" : isOn ? "ON" : "OFF";
+
+  ui.btnCapture.classList.toggle("hidden", st.capturing);
+  ui.btnStop.classList.toggle("hidden", !st.capturing);
+  const activeTool = toolNames[getModelEntry(st.modelLoaded?.id)?.mode] || "Audio";
+  ui.captureBadge.textContent = st.replaying ? "Replay · " + ({proc:"Processed",orig:"Original",enroll:"Speaker sample"})[st.replaying]
+    : !st.capturing ? "Ready to capture" : isOn ? "Live · " + activeTool : "Live · Original";
+  $("quick-tip").textContent = !st.capturing ? "Play audio in a tab, then capture it here."
+    : st.failSafe ? "Original audio restored. Check performance below."
+    : !st.modelLoaded ? "Load a model below to start processing."
+    : isOn ? "Switch off to hear the original tab." : "Switch on to use " + activeTool + ".";
+  ui.btnReplayOrig.setAttribute("aria-pressed", String(st.replaying === "orig"));
+  ui.btnReplayProc.setAttribute("aria-pressed", String(st.replaying === "proc"));
+  if (!isOn || st.replaying) releaseCompare();
+  ui.btnCompare.disabled = !isOn || !!st.replaying;
+  ui.btnReplayProc.disabled = !st.capturing;
+  ui.btnReplayOrig.disabled = !st.capturing;
+  ui.btnBackLive.classList.toggle("hidden", !st.replaying);
+
+  // Meters & 60fps Dual Waveform Visualizer targets (zero audio buffer copies)
+  const t = st.telemetry;
+  const inNorm = rmsToNorm(Math.max(t.rmsIn || 0, (t.peakIn || 0) * 0.65));
+  const outNorm = rmsToNorm(Math.max(t.rmsOut || 0, (t.peakOut || 0) * 0.65));
+  waveTargetIn = inNorm;
+  waveTargetOut = outNorm;
+  ui.lblDbIn.textContent = rmsToDbLabel(t.rmsIn);
+  ui.lblDbOut.textContent = rmsToDbLabel(t.rmsOut);
+  ui.meterIn.style.width = `${(inNorm * 100).toFixed(1)}%`;
+  ui.meterOut.style.width = `${(outNorm * 100).toFixed(1)}%`;
+  kickWaveformLoop();
+
+  // Honest Separated Telemetry (Plan v2 P0.1)
+  ui.telBackend.textContent =
+    t.provider !== "-"
+      ? `${t.provider.toUpperCase()} ${t.precision.toUpperCase()}${t.gpuResidentState ? " · GPU-State" : ""}`
+      : "-";
+  ui.telDelay.textContent = t.algorithmicDelayMs ? `${t.algorithmicDelayMs.toFixed(1)} ms` : "-";
+  ui.telInfer.textContent = t.hopP50Ms ? `${t.hopP50Ms.toFixed(2)} ms` : "-";
+  ui.telBuf.textContent = st.capturing ? `${t.bufferMs.toFixed(1)} ms` : "-";
+  ui.telUnder.textContent = String(t.underruns || 0);
+  if (t.provider === "wasm" && st.modelLoaded?.wasmThreads) {
+    ui.telBackend.textContent += " · " + st.modelLoaded.wasmThreads + "T";
+  }
+  $("tel-path").textContent = isOn && t.pathMs ? "~" + t.pathMs + " ms" : "–";
+  $("tel-tail").textContent = t.sessionP99 ? t.sessionP99.toFixed(2) + " ms" : "–";
+  $("tel-drops").textContent = String(t.droppedBlocks || 0);
+  ui.telLim.textContent = `${(t.limDb || 0).toFixed(1)} dB`;
+
+  ui.telRtf.textContent = t.rtf ? `${t.rtf.toFixed(2)}x` : "-";
+  ui.telRtf.className =
+    "tel-v mono " + (!t.rtf ? "" : t.rtf <= 0.65 ? "good" : t.rtf <= 0.85 ? "warn" : "bad");
+
+  const warning = st.lastError || (t.overloadWarning ? "High processing load. Try a lighter model." : "");
+  const cpu = (st.modelLoaded?.provider || t.provider) === "wasm";
+  const needsGpuHelp = desktopLinux && (st.modelLoaded ? cpu : st.deviceInfo?.webgpu === false);
+  $("gpu-help").hidden = !needsGpuHelp;
+  $("open-gpu-help").hidden = !(needsGpuHelp && cpu &&
+    (t.overloadWarning || st.lastError?.startsWith("Device overloaded")));
+  if (warning !== engineNotice && !pendingModel) {
+    if (warning || ui.alertBox.textContent === engineNotice) showAlert(warning);
+    engineNotice = warning;
+  }
+  if (previous?.deviceInfo?.webgpu !== st.deviceInfo?.webgpu || !previous) renderDeviceInfo(st.deviceInfo);
+  if (previous?.modelLoaded?.id !== st.modelLoaded?.id) {
+    renderModelDrawer();
+    if (st.modelLoaded?.id && !sandboxInput) labModel.value = st.modelLoaded.id;
+  }
+  renderTseState(st.tse);
+  renderCacheBadges();
+}
+
+function setModeTab(mode) {
+  if (mode !== currentMode) {
+    releaseCompare();
+    if (currentMode === "sandbox") stopSandboxPlayback(false);
+    if (!pendingModel && !engineNotice) showAlert("");
+    if (currentState?.replaying) offscreenRpc({ type: "back_to_live" });
+  }
+  document.body.classList.toggle("files", mode === "sandbox");
+  currentMode = mode;
+  for (const btn of ui.modeTabs) {
+    const active = btn.dataset.mode === mode;
+    btn.tabIndex = active ? 0 : -1;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  ui.panelVoiceClean.classList.toggle("hidden", mode !== "voice_clean");
+  ui.panelMusicSep.classList.toggle("hidden", mode !== "music_sep");
+  ui.panelVoiceLock.classList.toggle("hidden", mode !== "voice_lock");
+  ui.panelSandbox.classList.toggle("hidden", mode !== "sandbox");
+}
+
+async function downloadCatalogModel(modelId) {
+  const entry = getModelEntry(modelId);
+  if (!entry) throw new Error(`Unknown model: ${modelId}`);
+  const preferFp16 = !!currentState?.deviceInfo?.shaderF16;
+  const prec = preferFp16 && entry.remoteUrls?.fp16 ? "fp16" : entry.remoteUrls?.fp32 ? "fp32" : "fp16";
+  const url = entry.remoteUrls?.[prec];
+  const expectedSha256 = entry.sha256?.[prec] || null;
+  if (!url) throw new Error(`No remote Hugging Face URL configured for ${modelId}`);
+
+  if (!cachedMap.has(modelId)) {
+    showAlert(`Downloading ${entry.shortName} (${prec.toUpperCase()}) from Hugging Face...`);
+    await downloadAndCacheModel(modelId, url, {
+      expectedSha256,
+      precision: prec,
+      onProgress: ({ loaded, total, pct }) => {
+        const mb = (loaded / 1048576).toFixed(1);
+        const totMb = total > 0 ? ` / ${(total / 1048576).toFixed(1)} MB` : " MB";
+        showAlert(`Downloading ${entry.shortName} (${prec.toUpperCase()}): ${pct}% (${mb}${totMb})...`);
+      },
+    });
+  }
+
+  if (entry.requiresSpeakerEncoder && !cachedMap.has(CAMPP_SPEAKER_ENCODER.id)) {
+    showAlert(`Downloading ${CAMPP_SPEAKER_ENCODER.name} (~${CAMPP_SPEAKER_ENCODER.approxSizeMb} MB)...`);
+    await downloadAndCacheModel(CAMPP_SPEAKER_ENCODER.id, CAMPP_SPEAKER_ENCODER.url, {
+      expectedSha256: CAMPP_SPEAKER_ENCODER.sha256,
+      precision: "fp32",
+      onProgress: ({ loaded, total, pct }) => {
+        const mb = (loaded / 1048576).toFixed(1);
+        const totMb = total > 0 ? ` / ${(total / 1048576).toFixed(1)} MB` : " MB";
+        showAlert(`Downloading CAM++ Speaker Encoder: ${pct}% (${mb}${totMb})...`);
+      },
+    });
+  }
+
+  await refreshCacheList();
+  showAlert("");
+}
+
+async function activateModel(modelId, forFile = false) {
+  const entry = getModelEntry(modelId);
+  if (!entry || pendingModel || (sandboxBusy && !forFile)) return false;
+  pendingModel = modelId;
+  renderCacheBadges();
+  try {
+    const needsEncoder = entry.requiresSpeakerEncoder && !cachedMap.has(CAMPP_SPEAKER_ENCODER.id);
+    if (currentState?.modelLoaded?.id !== modelId || needsEncoder) {
+      if (!cachedMap.has(modelId) || needsEncoder) {
+        if (!entry.remoteUrls?.fp16 && !entry.remoteUrls?.fp32) {
+          pendingImportModelId = modelId;
+          ui.fileImport.click();
+          return false;
+        }
+        await downloadCatalogModel(modelId);
+      }
+      showAlert("Loading " + entry.shortName + "…");
+      const loaded = await offscreenRpc({ type: "load_model", modelId });
+      if (!loaded?.ok) throw Error(loaded?.error || "Model could not be loaded.");
+      renderState(loaded.state);
+    }
+    const enabled = !forFile && !!currentState?.capturing &&
+      (entry.kind !== "tse" || currentState.tse?.enrolled || currentState.tse?.modeSign === 0);
+    const resp = await offscreenRpc({ type: "set_params", mode: entry.mode, enabled, resetFailSafe: true });
+    if (!resp?.ok) throw Error(resp?.error || "Could not change audio settings.");
+    if (entry.kind === "se") ui.selSeModel.value = modelId;
+    renderState(resp.state);
+    showAlert("");
+    return true;
+  } catch (err) {
+    showAlert("Could not prepare " + entry.shortName + ". " + (err.message || err));
+    return false;
+  } finally {
+    pendingModel = null;
+    renderCacheBadges();
+    if (currentState?.tse) renderTseState(currentState.tse);
+  }
+}
+
+// --- Local Audio Sandbox Helpers ---
+async function decodeAudioFile(file, maxSeconds = 90) {
+  const arr = await file.arrayBuffer();
+  const ctx = new AudioContext();
+  try {
+    const decoded = await ctx.decodeAudioData(arr);
+    const sr = decoded.sampleRate;
+    const maxLen = Math.min(decoded.length, Math.round(maxSeconds * sr));
+    const left = new Float32Array(decoded.getChannelData(0).subarray(0, maxLen));
+    const right =
+      decoded.numberOfChannels > 1
+        ? new Float32Array(decoded.getChannelData(1).subarray(0, maxLen))
+        : new Float32Array(left);
+    return {
+      name: file.name,
+      sampleRate: sr,
+      channels: decoded.numberOfChannels,
+      duration: +(maxLen / sr).toFixed(2),
+      truncated: decoded.length > maxLen,
+      left,
+      right,
+    };
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+function updatePosition(seconds) {
+  sandboxPosition = seconds;
+  ui.sandboxProgFill.value = seconds;
+  paintRange(ui.sandboxProgFill);
+  ui.sandboxTime.textContent = seconds.toFixed(1) + "s";
+}
+
+function stopSandboxPlayback(reset = true) {
+  sandboxRevision++;
+  if (reset) updatePosition(0);
+  if (sandboxProgRaf) {
+    cancelAnimationFrame(sandboxProgRaf);
+    sandboxProgRaf = 0;
+  }
+  for (const s of [sandboxSrcA, sandboxSrcB]) {
+    if (s) {
+      try {
+        s.onended = null;
+        s.stop();
+        s.disconnect();
+      } catch (_) {}
+    }
+  }
+  sandboxSrcA = null;
+  sandboxSrcB = null;
+  sandboxGainA = null;
+  sandboxGainB = null;
+  sandboxPlaying = false;
+  ui.btnSandboxPlay.textContent = "Play";
+
+}
+
+function updateSandboxGains(initial = false) {
+  if (!sandboxGainA || !sandboxGainB || !sandboxResult) return;
+  const now = sandboxAudioCtx ? sandboxAudioCtx.currentTime : 0;
+  let gA = 1.0;
+  let gB = 0.0;
+  if (sandboxResult.kind === "sep") {
+    if (sandboxListenMode === "karaoke") {
+      gA = 0.0;
+      gB = 1.0;
+    } else if (sandboxListenMode === "acapella") {
+      gA = 1.0;
+      gB = 0.0;
+    } else if (sandboxListenMode === "mix") {
+      gA = Number(labVocals.value) / 100;
+      gB = Number(labMusic.value) / 100;
+    } else {
+      // original = vocals + accomp
+      gA = 1.0;
+      gB = 1.0;
+    }
+  } else {
+    if (sandboxListenMode === "original") {
+      gA = 0.0;
+      gB = 1.0;
+    } else {
+      gA = 1.0;
+      gB = 0.0;
+    }
+  }
+  if (initial) {
+    sandboxGainA.gain.value = gA;
+    sandboxGainB.gain.value = gB;
+  } else {
+    sandboxGainA.gain.setTargetAtTime(gA, now, 0.008);
+    sandboxGainB.gain.setTargetAtTime(gB, now, 0.008);
+  }
+}
+
+async function startSandboxPlayback() {
+  if (!sandboxResult) return;
+  stopSandboxPlayback(false);
+  const revision = sandboxRevision;
+  if (!sandboxAudioCtx || sandboxAudioCtx.state === "closed") {
+    sandboxAudioCtx = new AudioContext({ sampleRate: sandboxResult.sampleRate });
+  }
+  if (sandboxAudioCtx.state === "suspended") await sandboxAudioCtx.resume();
+
+  if (revision !== sandboxRevision || currentMode !== "sandbox") return;
+  const len = sandboxResult.aL.length;
+  const sr = sandboxResult.sampleRate;
+  const bufA = sandboxAudioCtx.createBuffer(2, len, sr);
+  bufA.getChannelData(0).set(sandboxResult.aL);
+  bufA.getChannelData(1).set(sandboxResult.aR);
+
+  const bufB = sandboxAudioCtx.createBuffer(2, len, sr);
+  bufB.getChannelData(0).set(sandboxResult.bL);
+  bufB.getChannelData(1).set(sandboxResult.bR);
+
+  sandboxSrcA = sandboxAudioCtx.createBufferSource();
+  sandboxSrcB = sandboxAudioCtx.createBufferSource();
+  sandboxSrcA.buffer = bufA;
+  sandboxSrcB.buffer = bufB;
+
+  sandboxGainA = sandboxAudioCtx.createGain();
+  sandboxGainB = sandboxAudioCtx.createGain();
+  sandboxSrcA.connect(sandboxGainA).connect(sandboxAudioCtx.destination);
+  sandboxSrcB.connect(sandboxGainB).connect(sandboxAudioCtx.destination);
+
+  updateSandboxGains(true);
+
+  const dur = len / sr;
+  const offset = sandboxPosition < dur ? sandboxPosition : 0;
+  const when = sandboxAudioCtx.currentTime;
+  sandboxPlayStart = when - offset;
+  sandboxPlaying = true;
+  ui.btnSandboxPlay.textContent = "Pause";
+
+  sandboxSrcA.onended = () => {
+    if (sandboxPlaying) stopSandboxPlayback();
+  };
+  sandboxSrcA.start(when, offset);
+  sandboxSrcB.start(when, offset);
+
+  const tick = () => {
+    if (!sandboxPlaying || !sandboxAudioCtx) return;
+    const elapsed = Math.min(dur, Math.max(0, sandboxAudioCtx.currentTime - sandboxPlayStart));
+    updatePosition(elapsed);
+    sandboxProgRaf = requestAnimationFrame(tick);
+  };
+  sandboxProgRaf = requestAnimationFrame(tick);
+}
+
+function downloadWavFile(left, right, sampleRate, fileName) {
+  const wavBuf = encodeWavPcm16(left, right, sampleRate);
+  const blob = new Blob([wavBuf], { type: "audio/wav" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function renderSandboxControls() {
+  if (!sandboxResult) {
+    ui.sandboxPlayer.classList.add("hidden");
+    return;
+  }
+  ui.sandboxPlayer.classList.remove("hidden");
+  const isSep = sandboxResult.kind === "sep";
+  drawFileWave();
+  $("lab-mixer").hidden = !isSep;
+  ui.sandboxProgFill.max = String(sandboxResult.aL.length / sandboxResult.sampleRate);
+  if (sandboxResult.kind === "preview") {
+    ui.sandboxAbBtns.replaceChildren();
+    ui.sandboxExportBtns.replaceChildren();
+    return;
+  }
+  const modes = isSep
+    ? [
+        { id: "karaoke", label: "Karaoke" },
+        { id: "acapella", label: "Vocals" },
+        { id: "mix", label: "Mix" },
+        { id: "original", label: "Original" },
+      ]
+    : [
+        { id: "clean", label: "Processed" },
+        { id: "original", label: "Original" },
+      ];
+  if (!modes.some((m) => m.id === sandboxListenMode)) sandboxListenMode = modes[0].id;
+
+  ui.sandboxAbBtns.innerHTML = modes
+    .map(
+      (m) =>
+        `<button class="btn-chip ${m.id === sandboxListenMode ? "active-chip" : ""}" aria-pressed="${m.id === sandboxListenMode}" data-sb-mode="${m.id}">${m.label}</button>`
+    )
+    .join("");
+
+  ui.sandboxExportBtns.innerHTML = isSep
+    ? `<button class="btn-chip accent" data-sb-exp="mix">Mix WAV</button>
+       <button class="btn-chip" data-sb-exp="vocals">Vocals WAV</button>
+       <button class="btn-chip" data-sb-exp="accomp">Music WAV</button>`
+    : `<button class="btn-chip accent" data-sb-exp="clean">Download WAV</button>`;
+}
+
+// --- Event Wiring ---
+ui.modeTabs.forEach((btn, index) => {
+  btn.addEventListener("click", () => setModeTab(btn.dataset.mode));
+  btn.addEventListener("keydown", (e) => {
+    const n = ui.modeTabs.length;
+    const dest = { ArrowRight:(index+1)%n, ArrowLeft:(index+n-1)%n, Home:0, End:n-1 }[e.key];
+    if (dest === undefined) return;
+    e.preventDefault();
+    ui.modeTabs[dest].focus();
+    ui.modeTabs[dest].click();
+  });
+});
+
+ui.btnApplyOpt.addEventListener("click", async () => {
+  optDismissed = true;
+  await storageSet(OPT_STORAGE_KEY, "1");
+  ui.optCard.classList.add("hidden");
+  const rec = currentState?.deviceInfo?.recommended;
+  if (rec?.voiceCleanModelId) {
+    ui.selSeModel.value = rec.voiceCleanModelId;
+    renderCacheBadges();
+    setModeTab("voice_clean");
+    ui.drawer.close();
+  }
+});
+
+ui.btnDismissOpt.addEventListener("click", async () => {
+  optDismissed = true;
+  await storageSet(OPT_STORAGE_KEY, "1");
+  ui.optCard.classList.add("hidden");
+});
+
+ui.btnShowOpt.addEventListener("click", () => {
+  optDismissed = false;
+  if (currentState?.deviceInfo) renderOptimizerCard(currentState.deviceInfo, true);
+  ui.optCard.scrollIntoView({block:"nearest"});
+});
+
+ui.btnCapture.addEventListener("click", async () => {
+  showAlert("");
+  releaseCompare();
+  ui.btnCapture.disabled = true;
+  const resp = await bgRpc({ type: "capture_active_tab" });
+  ui.btnCapture.disabled = false;
+  if (!resp?.ok) {
+    showAlert(resp?.error?.includes("has not been invoked")
+      ? "Click the HarmoChrono toolbar icon on the tab you want to capture, then try again."
+      : resp?.error || "Could not capture active tab.");
+    return;
+  }
+  if (resp.tabTitle) ui.tabTitle.textContent = resp.tabTitle;
+  renderState(resp.state);
+});
+
+ui.btnStop.addEventListener("click", async () => {
+  releaseCompare();
+  const resp = await bgRpc({ type: "stop_capture" });
+  showAlert(resp?.ok ? "" : resp?.error || "Could not stop capture.");
+  if (resp?.state) renderState(resp.state);
+});
+
+ui.btnPower.addEventListener("click", async () => {
+  if (!currentState) return;
+  const next = currentState.failSafe || !currentState.enabled;
+  const resp = await offscreenRpc({ type: "set_params", enabled: next, resetFailSafe: true });
+  if (resp?.state) renderState(resp.state);
+});
+
+ui.selSeModel.addEventListener("change", () => renderCacheBadges());
+
+ui.rngWet.addEventListener("input", () => {
+  const v = Number(ui.rngWet.value);
+  ui.valWet.textContent = `${v}%`;
+  offscreenRpc({ type: "set_params", wet: v / 100 });
+});
+
+ui.btnLoadSe.addEventListener("click", () => activateModel(ui.selSeModel.value));
+ui.btnLoadSep.addEventListener("click", () => activateModel("sep_base_48k_b8"));
+ui.btnLoadTse.addEventListener("click", () => activateModel("tse_base_16k_b8"));
+
+const SEP_PRESETS = {
+  karaoke: { vocals: 0, music: 100 },
+  acapella: { vocals: 100, music: 0 },
+  dialogue: { vocals: 135, music: 40 },
+  balanced: { vocals: 100, music: 100 },
+};
+
+function applySepSliders(vPct, mPct, presetName = "custom") {
+  ui.rngVocals.value = String(vPct);
+  ui.rngMusic.value = String(mPct);
+  ui.valVocals.textContent = `${vPct}%`;
+  ui.valMusic.textContent = `${mPct}%`;
+  [ui.rngVocals, ui.rngMusic].forEach(paintRange);
+  offscreenRpc({
+    type: "set_params",
+    sepPreset: presetName,
+    vocalGain: vPct / 100,
+    musicGain: mPct / 100,
+  });
+  if (sandboxPlaying && sandboxResult?.kind === "sep" && sandboxListenMode === "mix") {
+    updateSandboxGains();
+  }
+}
+
+ui.presetBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    ui.presetBtns.forEach((b) => b.classList.toggle("active", b === btn));
+    const p = SEP_PRESETS[btn.dataset.preset];
+    if (p) applySepSliders(p.vocals, p.music, btn.dataset.preset);
+  });
+});
+
+ui.rngVocals.addEventListener("input", () => {
+  ui.presetBtns.forEach((b) => b.classList.remove("active"));
+  applySepSliders(Number(ui.rngVocals.value), Number(ui.rngMusic.value), "custom");
+});
+
+ui.rngMusic.addEventListener("input", () => {
+  ui.presetBtns.forEach((b) => b.classList.remove("active"));
+  applySepSliders(Number(ui.rngVocals.value), Number(ui.rngMusic.value), "custom");
+});
+
+// --- Phase P3 Voice Lock Enrollment & Controls ---
+ui.btnTseGrab.addEventListener("click", async () => {
+  showAlert("");
+  const resp = await offscreenRpc({ type: "tse_grab_3s" });
+  if (!resp?.ok) {
+    showAlert(resp?.error || "Could not grab last 3s from tab.");
+    return;
+  }
+  renderState(resp.state);
+});
+
+ui.btnTseUpload.addEventListener("click", () => ui.fileTseClip.click());
+
+ui.fileTseClip.addEventListener("change", async () => {
+  const file = ui.fileTseClip.files?.[0];
+  ui.fileTseClip.value = "";
+  if (!file) return;
+  try {
+    showAlert("");
+    const dec = await decodeAudioFile(file, 5.0);
+    // Run local QA immediately & forward to offscreen volatile RAM
+
+    if (HAS_CHROME_RUNTIME) {
+      const resp = await offscreenRpc({
+        type: "tse_set_clip",
+        sampleRate: dec.sampleRate,
+        source: `File: ${file.name}`,
+        left_b64: packPcm16Base64(dec.left),
+        right_b64: packPcm16Base64(dec.right),
+      });
+      if (!resp?.ok) throw Error(resp?.error || "Could not prepare this voice sample.");
+      renderState(resp.state);
+      return;
+    }
+    localTseClip = dec;
+    localTseQa = evaluateEnrollmentClip({ left: dec.left, right: dec.right }, dec.sampleRate);
+    renderTseState({
+      modeSign: localTseMode,
+      clipReady: true,
+      clipSource: `File: ${file.name}`,
+      clipSeconds: dec.duration,
+      qa: localTseQa,
+      enrolled: false,
+      tsadProb: 0,
+      tsadActive: false,
+    });
+  } catch (err) {
+    showAlert(`Could not decode clip: ${err.message || err}`);
+  }
+});
+
+ui.btnTseAudition.addEventListener("click", async () => {
+  if (HAS_CHROME_RUNTIME) {
+    const resp = await offscreenRpc({ type: "tse_audition_clip" });
+    if (!resp?.ok) showAlert(resp?.error || "Could not audition reference clip.");
+    else if (resp.state) renderState(resp.state);
+  } else if (localTseClip) {
+    const ctx = new AudioContext({ sampleRate: localTseClip.sampleRate });
+    const buf = ctx.createBuffer(2, localTseClip.left.length, localTseClip.sampleRate);
+    buf.getChannelData(0).set(localTseClip.left);
+    buf.getChannelData(1).set(localTseClip.right);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.onended = () => ctx.close().catch(() => {});
+    src.start();
+  }
+});
+
+ui.btnTseLock.addEventListener("click", async () => {
+  showAlert("");
+  if (HAS_CHROME_RUNTIME) {
+    if (!currentState?.tse?.modelLoaded && !await activateModel("tse_base_16k_b8")) return;
+    const resp = await offscreenRpc({ type: "tse_lock_voice", modeSign: currentState?.tse?.modeSign ?? localTseMode });
+    if (!resp?.ok) {
+      showAlert(resp?.error || "Could not lock voiceprint.");
+      return;
+    }
+    renderState(resp.state);
+    if (resp.state.capturing && !resp.state.enabled) {
+      await offscreenRpc({ type: "set_params", enabled: true, resetFailSafe: true });
+    }
+  }
+});
+
+async function clearVoiceprintAction() {
+  if (localTseClip) {
+    localTseClip.left.fill(0);
+    localTseClip.right.fill(0);
+    localTseClip = null;
+  }
+  localTseQa = null;
+  if (HAS_CHROME_RUNTIME) {
+    const resp = await offscreenRpc({ type: "tse_clear_voiceprint" });
+    if (resp?.state) renderState(resp.state);
+  } else {
+    renderTseState({ modeSign: localTseMode, clipReady: false, qa: null, enrolled: false, tsadProb: 0, tsadActive: false });
+  }
+}
+
+ui.btnTseClear.addEventListener("click", clearVoiceprintAction);
+ui.btnClearVoiceDrawer.addEventListener("click", async () => {
+  await clearVoiceprintAction();
+  showAlert("Volatile voiceprint data cleared from RAM.");
+});
+
+ui.tseModeBtns.forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const modeSign = Number(btn.dataset.tseMode);
+    localTseMode = modeSign;
+    ui.tseTsadLabel.textContent = getTsadDisplayLabel(modeSign);
+    if (HAS_CHROME_RUNTIME) {
+      const resp = await offscreenRpc({ type: "tse_set_mode", modeSign });
+      if (resp?.state) renderState(resp.state);
+    } else {
+      renderTseState({
+        ...(currentState?.tse || {}),
+        modeSign,
+        tsadLabel: getTsadDisplayLabel(modeSign),
+      });
+    }
+  });
+});
+
+// --- Local Audio Sandbox Tester ---
+function drawFileWave() {
+  const canvas = $("lab-wave");
+  const ctx = canvas.getContext("2d");
+  const {width, height} = canvas;
+  ctx.clearRect(0, 0, width, height);
+  const raw = sandboxListenMode === "original";
+  const { aL, bL, kind } = sandboxResult;
+  const levels = new Float32Array(width / 6);
+  let a = raw ? 0 : 1, b = raw ? 1 : 0;
+  if (kind === "sep") {
+    a = sandboxListenMode === "mix" ? Number(labVocals.value)/100 : Number(sandboxListenMode !== "karaoke");
+    b = sandboxListenMode === "mix" ? Number(labMusic.value)/100 : Number(sandboxListenMode !== "acapella");
+  }
+  let peak = .01;
+  for (let i=0; i<levels.length; i++) {
+    const end = Math.floor((i+1)*aL.length/levels.length);
+    for (let j=Math.floor(i*aL.length/levels.length); j<end; j++) {
+      levels[i] = Math.max(levels[i], Math.abs(a*aL[j]+b*bL[j]));
+    }
+    peak = Math.max(peak, levels[i]);
+  }
+  ctx.fillStyle = raw ? "#cfbaff" : "#88efd0";
+  levels.forEach((value, i) => {
+    const h = Math.max(2, Math.pow(value/peak, .75)*(height-24));
+    ctx.fillRect(i*6+1, (height-h)/2, 4, h);
+  });
+}
+
+function previewInput() {
+  if (!sandboxInput) return;
+  const { left, right, sampleRate } = sandboxInput;
+  sandboxListenMode = "original";
+  sandboxResult = {kind:"preview", sampleRate, aL:left, aR:right, bL:left, bR:right};
+  renderSandboxControls();
+}
+
+function invalidateFileResult() {
+  stopSandboxPlayback();
+  sandboxResult = null;
+  ui.sandboxPlayer.classList.add("hidden");
+}
+
+labModel.addEventListener("change", () => {
+  invalidateFileResult();
+  previewInput();
+  ui.sandboxStatus.textContent = "";
+  renderCacheBadges();
+});
+
+async function handleSandboxFile(file) {
+  if (!file || sandboxBusy) return;
+  const revision = ++decodeRevision;
+  invalidateFileResult();
+  sandboxInput = null;
+  renderCacheBadges();
+  ui.sandboxStatus.classList.remove("hidden");
+  ui.sandboxStatus.textContent = "Opening audio…";
+  try {
+    const dec = await decodeAudioFile(file, 60);
+    if (revision !== decodeRevision) return;
+    sandboxInput = dec;
+    previewInput();
+    ui.sandboxFileName.textContent = dec.name;
+    ui.sandboxFileMeta.textContent = `${dec.duration}s · ${dec.sampleRate / 1000} kHz · ${dec.channels}ch${dec.truncated ? " (first 60s)" : ""}`;
+    ui.sandboxStatus.textContent = "";
+  } catch {
+    if (revision !== decodeRevision) return;
+    ui.sandboxFileName.textContent = "Choose another file";
+    ui.sandboxFileMeta.textContent = "WAV, MP3 or FLAC";
+    ui.sandboxStatus.textContent = "Could not read that audio file. Try another recording.";
+  }
+  renderCacheBadges();
+}
+
+ui.sandboxDrop.addEventListener("click", () => ui.fileSandbox.click());
+ui.sandboxDrop.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    ui.fileSandbox.click();
+  }
+});
+ui.sandboxDrop.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  ui.sandboxDrop.classList.add("dragover");
+});
+ui.sandboxDrop.addEventListener("dragleave", () => ui.sandboxDrop.classList.remove("dragover"));
+ui.sandboxDrop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  ui.sandboxDrop.classList.remove("dragover");
+  const file = e.dataTransfer?.files?.[0];
+  if (file) handleSandboxFile(file);
+});
+ui.fileSandbox.addEventListener("change", () => {
+  const file = ui.fileSandbox.files?.[0];
+  ui.fileSandbox.value = "";
+  if (file) handleSandboxFile(file);
+});
+
+ui.btnSandboxRun.addEventListener("click", async () => {
+  if (!sandboxInput || sandboxBusy) return;
+  const id = labModel.value;
+  if (currentState?.capturing && currentState.modelLoaded?.id !== id) {
+    showAlert("Stop capture before switching models for a file, or choose the active tab model.");
+    return;
+  }
+  if (getModelEntry(id)?.kind === "tse" && currentState?.tse?.modeSign !== 0 && !currentState?.tse?.enrolled) {
+    showAlert("Select Lock and set a speaker sample first, or choose Clean all.");
+    return;
+  }
+  sandboxBusy = true;
+  showAlert("");
+  invalidateFileResult();
+  renderCacheBadges();
+  ui.sandboxStatus.classList.remove("hidden");
+  ui.sandboxStatus.textContent = "Preparing model…";
+  try {
+    if (currentState?.modelLoaded?.id !== id && !await activateModel(id, true)) {
+      ui.sandboxStatus.textContent = "Model unavailable. Check Settings and retry.";
+      return;
+    }
+    ui.sandboxStatus.textContent = "Processing on this device…";
+    const resp = await offscreenRpc({
+      type: "process_local_sandbox",
+      sampleRate: sandboxInput.sampleRate,
+      left_b64: packPcm16Base64(sandboxInput.left),
+      right_b64: packPcm16Base64(sandboxInput.right),
+    });
+    if (!resp?.ok) throw new Error(resp?.error || "Sandbox processing failed");
+    const d = resp.data;
+    if (d.modelId !== id) throw Error("The active model changed. Process the file again.");
+    sandboxResult = {
+      kind: d.kind,
+      modelId: d.modelId,
+      provider: d.provider,
+      precision: d.precision,
+      sampleRate: d.sampleRate,
+      totalMs: d.totalMs,
+      audioSec: d.audioSec,
+      rtf: d.rtf,
+      maxComplementErr: d.maxComplementErr,
+      aL: unpackPcm16Base64(d.aL_b64),
+      aR: unpackPcm16Base64(d.aR_b64),
+      bL: unpackPcm16Base64(d.bL_b64),
+      bR: unpackPcm16Base64(d.bR_b64),
+    };
+    sandboxListenMode = d.kind === "sep" ? "karaoke" : "clean";
+    const compNote = d.kind === "sep" ? ` · compErr ${d.maxComplementErr.toExponential(1)}` : "";
+    ui.sandboxStatus.textContent = `Done: ${d.audioSec}s in ${(d.totalMs / 1000).toFixed(2)}s · RTF ${d.rtf}x (${d.provider.toUpperCase()} ${d.precision.toUpperCase()}${compNote})`;
+    renderSandboxControls();
+  } catch (err) {
+    ui.sandboxStatus.textContent = `Error: ${err.message || err}`;
+  } finally {
+    if (!sandboxResult) previewInput();
+    sandboxBusy = false;
+    renderCacheBadges();
+  }
+});
+
+ui.sandboxAbBtns.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-sb-mode]");
+  if (!btn) return;
+  setFileMix(btn.dataset.sbMode);
+});
+
+function setFileMix(mode) {
+  sandboxListenMode = mode;
+  drawFileWave();
+  for (const btn of ui.sandboxAbBtns.children) {
+    const selected = btn.dataset.sbMode === mode;
+    btn.classList.toggle("active-chip", selected);
+    btn.setAttribute("aria-pressed", String(selected));
+  }
+  updateSandboxGains();
+}
+for (const slider of [labVocals, labMusic]) {
+  slider.addEventListener("input", () => {
+    slider.parentElement.querySelector("output").textContent = slider.value + "%";
+    setFileMix("mix");
+  });
+}
+ui.btnSandboxPlay.addEventListener("click", () => {
+  if (sandboxPlaying) stopSandboxPlayback(false);
+  else startSandboxPlayback().catch(err => showAlert(err.message));
+});
+ui.sandboxProgFill.addEventListener("input", () => {
+  updatePosition(Number(ui.sandboxProgFill.value));
+  if (sandboxPlaying) startSandboxPlayback().catch(err => showAlert(err.message));
+});
+
+ui.sandboxExportBtns.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-sb-exp]");
+  if (!btn || !sandboxResult || sandboxResult.kind === "preview" || !sandboxInput) return;
+  const stem = sandboxInput.name.replace(/\.[^.]+$/, "");
+  const exp = btn.dataset.sbExp;
+  const sr = sandboxResult.sampleRate;
+  if (exp === "clean") {
+    downloadWavFile(sandboxResult.aL, sandboxResult.aR, sr, `${stem}_harmochrono_clean.wav`);
+  } else if (exp === "vocals") {
+    downloadWavFile(sandboxResult.aL, sandboxResult.aR, sr, `${stem}_vocals.wav`);
+  } else if (exp === "accomp") {
+    downloadWavFile(sandboxResult.bL, sandboxResult.bR, sr, `${stem}_accompaniment.wav`);
+  } else if (exp === "mix") {
+    const vg = Number(labVocals.value) / 100;
+    const mg = Number(labMusic.value) / 100;
+    const n = sandboxResult.aL.length;
+    const mL = new Float32Array(n);
+    const mR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      mL[i] = Math.max(-0.995, Math.min(0.995, vg * sandboxResult.aL[i] + mg * sandboxResult.bL[i]));
+      mR[i] = Math.max(-0.995, Math.min(0.995, vg * sandboxResult.aR[i] + mg * sandboxResult.bR[i]));
+    }
+    downloadWavFile(mL, mR, sr, `${stem}_harmochrono_mix.wav`);
+  }
+});
+
+// --- Hold to Compare (mouse + touch + Spacebar) ---
+function setCompare(holding) {
+  ui.btnCompare.classList.toggle("holding", holding);
+  ui.btnCompare.textContent = holding ? "Playing original" : "Hold to hear original";
+  offscreenRpc({ type: "set_params", compareOriginal: holding });
+}
+
+function releaseCompare() {
+  if (ui.btnCompare.classList.contains("holding")) setCompare(false);
+}
+ui.btnCompare.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || ui.btnCompare.disabled) return;
+  ui.btnCompare.setPointerCapture(e.pointerId);
+  setCompare(true);
+});
+for (const event of ["pointerup", "pointercancel", "lostpointercapture", "blur"]) {
+  ui.btnCompare.addEventListener(event, releaseCompare);
+}
+window.addEventListener("blur", releaseCompare);
+window.addEventListener("pagehide", releaseCompare);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) releaseCompare();
+});
+window.addEventListener("keydown", (e) => {
+  if (ui.drawer.open || currentMode === "sandbox" || ui.btnCompare.disabled) return;
+  if ((e.code === "Space" || (e.key === "Enter" && e.target === ui.btnCompare)) &&
+      (e.target === document.body || e.target === ui.btnCompare)) {
+    e.preventDefault();
+    if (!e.repeat) setCompare(true);
+  }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space" || e.key === "Enter") releaseCompare();
+});
+
+// 5-Second Volatile Replay
+ui.btnReplayProc.addEventListener("click", () => offscreenRpc({ type: "replay_last", which: "proc" }));
+ui.btnReplayOrig.addEventListener("click", () => offscreenRpc({ type: "replay_last", which: "orig" }));
+ui.btnBackLive.addEventListener("click", () => offscreenRpc({ type: "back_to_live" }));
+
+// Manual Reset State icon button in Telemetry bar
+ui.btnResetState.addEventListener("click", async () => {
+  ui.btnResetState.classList.add("spin");
+  setTimeout(() => ui.btnResetState.classList.remove("spin"), 500);
+  await offscreenRpc({ type: "reset_stream", clearReplay: false });
+});
+
+// Model Drawer, 1-Click Local Dev Server Sync & Manual ONNX Import
+ui.btnDrawer.addEventListener("click", () => {
+  releaseCompare();
+  ui.drawer.showModal();
+  ui.drawer.scrollTop = 0;
+});
+ui.btnCloseDrawer.addEventListener("click", () => ui.drawer.close());
+
+function openGpuHelp() {
+  const help = $("gpu-help");
+  if (help.hidden) return;
+  if (!ui.drawer.open) ui.btnDrawer.click();
+  help.open = true;
+  help.querySelector("summary").focus({ preventScroll: true });
+  help.scrollIntoView({ block: "center" });
+}
+$("open-gpu-help").addEventListener("click", openGpuHelp);
+$("copy-gpu-command").addEventListener("click", async ({ currentTarget: button }) => {
+  const code = $("gpu-command");
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    button.textContent = "Copied";
+  } catch {
+    window.getSelection().selectAllChildren(code);
+    button.textContent = "Press Ctrl+C";
+  }
+  setTimeout(() => { button.textContent = "Copy command"; }, 1800);
+});
+
+ui.btnDevSync.addEventListener("click", async () => {
+  const baseUrl = ui.inpDevUrl.value.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {
+    ui.devSyncStatus.textContent = "Dev URL must be a local loopback address (http://127.0.0.1:<port>).";
+    return;
+  }
+  ui.btnDevSync.disabled = true;
+  ui.devSyncStatus.textContent = `Connecting to ${baseUrl}/manifest.json...`;
+  try {
+    const res = await fetch(`${baseUrl}/manifest.json`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const manifest = await res.json();
+    const preferFp16 = !!currentState?.deviceInfo?.shaderF16;
+    const models = manifest.models || [];
+    if (models.length === 0) throw new Error("No qualified models returned by local dev server.");
+
+    let synced = 0;
+    for (const item of models) {
+      const variant = (preferFp16 && item.variants.fp16) || item.variants.fp32 || item.variants.fp16;
+      if (!variant) continue;
+      const prec = preferFp16 && item.variants.fp16 ? "fp16" : item.variants.fp32 ? "fp32" : "fp16";
+      ui.devSyncStatus.textContent = `Downloading ${item.id} (${prec.toUpperCase()})...`;
+      await downloadAndCacheModel(item.id, `${baseUrl}${variant.url}`, {
+        expectedSha256: variant.sha256 || null,
+        precision: prec,
+        onProgress: ({ pct }) => {
+          ui.devSyncStatus.textContent = `Syncing ${item.id} (${prec.toUpperCase()}): ${pct}%`;
+        },
+      });
+      synced += 1;
+    }
+    await refreshCacheList();
+    ui.devSyncStatus.textContent = `Synced ${synced} models into IndexedDB with SHA-256 verification!`;
+  } catch (err) {
+    ui.devSyncStatus.textContent = `Dev sync failed: ${err.message || err}. Start scripts/dev_model_server.mjs first.`;
+  } finally {
+    ui.btnDevSync.disabled = false;
+  }
+});
+
+ui.modelList.addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const id = btn.dataset.id;
+  if (act === "download") {
+    await activateModel(id);
+  } else if (act === "import") {
+    pendingImportModelId = id;
+    ui.fileImport.click();
+  } else if (act === "activate") {
+    await activateModel(id);
+  } else if (act === "delete") {
+    await deleteCachedModel(id);
+    await refreshCacheList();
+  }
+});
+
+ui.fileImport.addEventListener("change", async () => {
+  const file = ui.fileImport.files?.[0];
+  ui.fileImport.value = "";
+  if (!file || !pendingImportModelId) return;
+  const targetId = pendingImportModelId;
+  pendingImportModelId = null;
+  try {
+    showAlert(`Importing ${file.name} (${(file.size / 1048576).toFixed(1)} MB) + verifying SHA-256...`);
+    const buf = await file.arrayBuffer();
+    const precision = /fp16/i.test(file.name) ? "fp16" : /int8/i.test(file.name) ? "int8" : "fp32";
+    await putCachedModel(targetId, buf, { fileName: file.name, precision });
+    await refreshCacheList();
+    showAlert("");
+    await activateModel(targetId);
+  } catch (err) {
+    showAlert(`Import failed: ${err.message || err}`);
+  }
+});
+
+ui.btnMicroBench.addEventListener("click", async () => {
+  if (!currentState?.modelLoaded) {
+    showAlert("Load a model first to benchmark live RTF on your hardware.");
+    return;
+  }
+  ui.benchOutput.classList.remove("hidden");
+  ui.benchOutput.textContent = "Running live 14-block real-time benchmark on your device...";
+  const resp = await offscreenRpc({ type: "micro_bench", nBlocks: 14 });
+  if (!resp?.ok) {
+    ui.benchOutput.textContent = `Benchmark error: ${resp?.error}`;
+    return;
+  }
+  const d = resp.data;
+  ui.benchOutput.textContent =
+    `Model:    ${d.modelId} (${d.provider.toUpperCase()} ${d.precision.toUpperCase()})\n` +
+    `Delay:    ${d.algorithmicDelayMs} ms (Block-${d.blockFrames})\n` +
+    `Infer:    ${d.hopP50Ms} ms/10ms (block p50 ${d.blockP50Ms} ms · p95 ${d.blockP95Ms} ms)\n` +
+    `RTF:      ${d.rtf}x  [${d.tier}]`;
+  if (ui.drawer.open && d.provider === "wasm" && d.tier === "NOT_REALTIME") openGpuHelp();
+});
+
+ui.btnClearCache.addEventListener("click", async () => {
+  await clearAllCachedModels();
+  await refreshCacheList();
+  showAlert("All cached ONNX model weights deleted from IndexedDB.");
+});
+
+if (HAS_CHROME_RUNTIME && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === "engine_state" && msg.state) {
+      renderState(msg.state);
+    }
+  });
+}
+
+// Initialize Side Panel
+(async () => {
+  populateSePresets();
+  setModeTab("voice_clean");
+  optDismissed = (await storageGet(OPT_STORAGE_KEY)) === "1";
+  await refreshCacheList();
+  kickWaveformLoop();
+  if (HAS_CHROME_RUNTIME) {
+    try {
+      const resp = await offscreenRpc({ type: "get_state" });
+      if (resp?.ok && resp.state) renderState(resp.state);
+    } catch (err) {
+      showAlert(`Engine init note: ${err.message || err}`);
+    }
+  } else {
+    // Graceful standalone UI check mode (no console error when opened directly in E2E)
+    renderTseState({ modeSign: 1.0, tsadLabel: "Target Speaker Active", tsadProb: 0, tsadActive: false });
+  }
+})();
