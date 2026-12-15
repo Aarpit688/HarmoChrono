@@ -1,10 +1,22 @@
 # HarmoChrono media kit
 
-[![Play the 25-second HarmoChrono voice isolation demo](preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
+[![Play the 1:08 HarmoChrono Studio demo](preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
 
 **[Open the video](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)** · [Download the cover](preview.png?raw=true) · [Try your own audio in the browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
-Turn on sound. Each scene plays twice, first the original recording and then the same passage through **HarmoChrono Pro INT8 at 48 kHz**. Follow the highlighted waveform to see which version is playing.
+Turn on sound to compare the same passage across three tools. The MP4 includes chapter markers.
+
+| Start | Tool | What to listen for |
+|---|---|---|
+| 0:00 | Voice Clean | Compare three recordings with the original Pro INT8 output. |
+| 0:25 | Voice Lock | Hear speaker A alone, then two Vietnamese voices together. Keep A at 0:32.8, mute A at 0:37.6 and hear both at 0:42.4. |
+| 0:47.2 | Music Splitter | Hear the full mix, isolated vocals at 0:51.2, karaoke at 0:55.2 and a custom mix at 0:59.2. |
+
+Voice Lock uses the [Vietnamese overlap sample](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU/tree/c3db7959a63a20c42af6e5cd3faa43c6b1ccce6b/presets) and a 5-second speaker reference. Music Splitter uses “Mallory” by The Mountaineering Club. The four music comparisons use the same 2.10–6.10 s excerpt. The custom mix keeps the backing track at 100% and sets vocals to 35%. Both tools use the [v1.2 B8 FP32 graphs](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/ec6bfd3a121a8869eebb41ed5497626d6cca96ad).
+
+### Voice Clean excerpts
+
+The opening 25 seconds retain the original demo audio. Each recording plays twice, first the input and then the same passage through **HarmoChrono Pro INT8 at 48 kHz**.
 
 | Scene | Original WAV | Pro INT8 WAV | Listen for |
 |---|---|---|---|
@@ -12,11 +24,11 @@ Turn on sound. Each scene plays twice, first the original recording and then the
 | Breathing near the mic · DNS 2020 | [0:10](../samples/02_mic_breathing/raw.wav?raw=true) | [0:13.5](../samples/02_mic_breathing/harmochrono_pro_int8.wav?raw=true) | Listen for the burst of breath after the words. |
 | Headset noise · DNS5 | [0:17](../samples/05_headset_48k/raw.wav?raw=true) | [0:21](../samples/05_headset_48k/harmochrono_pro_int8.wav?raw=true) | Listen for steady background noise before and during speech. |
 
-The times mark the start of each passage in the video. The links open the full WAV files. The selected excerpts cover 3.55–8.40 s of Baby Crying, 1.65–4.95 s of Mic Breathing and 0.85–4.65 s of Headset 48k. Each pair uses identical cuts, with one shared gain across the video and 5 ms edge fades. There is no added soundtrack.
+The times mark the start of each passage in the video. The links open the full WAV files. The selected excerpts cover 3.55–8.40 s of Baby Crying, 1.65–4.95 s of Mic Breathing and 0.85–4.65 s of Headset 48k. These three pairs use the same gain and 5 ms edge fades. No music plays over the voice comparisons.
 
 ## Hugging Face samples
 
-The player uses the same eight input WAVs in the same order as the [HarmoChrono WebGPU Space](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU). Each 22-second video below plays the complete original followed by Pro INT8.
+The interactive player uses the eight original voice isolation WAVs from the [HarmoChrono WebGPU Space](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU). Each 22-second video below plays the complete original followed by Pro INT8.
 
 | # | Sample | Original | Base INT8 | Pro INT8 | Video |
 |---|---|---|---|---|---|
@@ -63,8 +75,8 @@ The curved crossbar of the H represents a sound wave. The lilac dot marks a beat
 
 ## About HarmoChrono
 
-HarmoChrono isolates speech from background noise and competing voices. It runs locally with ONNX Runtime and supports 16 kHz and 48 kHz audio in 10 ms steps. A quiet participant can still be mistaken for a background speaker.
+HarmoChrono Studio cleans speech, isolates a chosen speaker and separates vocals from stereo music. It runs locally with ONNX Runtime and supports 16 kHz and 48 kHz audio in 10 ms steps. A quiet participant can still be mistaken for a background speaker.
 
-**Video** · 25 seconds · 1280 × 720 · H.264 with 48 kHz mono AAC
+**Video** · 1 min 08 s · 1920 × 1080 · 30 fps · H.264 with 48 kHz stereo AAC
 
 [Project README](../README.md) · [All eight sample sets](../samples/) · [Model weights](https://huggingface.co/VoVanPhuc/HarmoChrono) · [Streaming guide](../docs/STREAMING.md)

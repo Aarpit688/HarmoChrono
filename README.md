@@ -14,9 +14,9 @@
 
 **[Try Studio in your browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)** · **[Install the Chrome extension](chrome_extension/README.md)** · [Python quick start](#python-quick-start) · [Benchmarks](docs/BENCHMARKS.md)
 
-[![Hear HarmoChrono Pro with a crying baby, breathing near the mic and headset noise. Open the 25-second before-and-after video.](media-kit/preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
+[![Play the 1:08 HarmoChrono Studio demo with Voice Clean, Voice Lock and Music Splitter.](media-kit/preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
 
-[Watch the 25-second demo](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4) · [Samples](media-kit/README.md#hugging-face-samples)
+[Watch the 1:08 demo](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4) · [Samples](media-kit/README.md#hugging-face-samples)
 
 </div>
 
