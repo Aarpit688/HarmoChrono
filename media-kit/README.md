@@ -1,8 +1,8 @@
 # HarmoChrono media kit
 
-[![Play the 1:08 HarmoChrono Studio demo](preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)
+[![Play the 1:08 HarmoChrono Studio demo](preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@2207c399edbf818e5782fa1e91decdc3b2c8cbbb/media-kit/demo.mp4)
 
-**[Open the video](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@main/media-kit/demo.mp4)** · [Download the cover](preview.png?raw=true) · [Try your own audio in the browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
+**[Open the video](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@2207c399edbf818e5782fa1e91decdc3b2c8cbbb/media-kit/demo.mp4)** · [Download the cover](preview.png?raw=true) · [Try your own audio in the browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 
 Turn on sound to compare the same passage across three tools. The MP4 includes chapter markers.
 
