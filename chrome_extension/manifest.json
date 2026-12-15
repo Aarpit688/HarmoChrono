@@ -33,7 +33,7 @@
     "activeTab"
   ],
   "host_permissions": [
-    "https://huggingface.co/*",
+    "https://huggingface.co/VoVanPhuc/HarmoChrono/*",
     "https://*.hf.co/*"
   ],
   "cross_origin_embedder_policy": {

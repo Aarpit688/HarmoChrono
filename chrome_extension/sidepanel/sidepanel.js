@@ -1528,6 +1528,12 @@ $("copy-gpu-command").addEventListener("click", async ({ currentTarget: button }
   setTimeout(() => { button.textContent = "Copy command"; }, 1800);
 });
 
+// Only show the local loopback dev-server loader in unpacked development builds (auto-hidden on Chrome Web Store).
+const devServerDetails = $("dev-server-details");
+if (devServerDetails && !globalThis.chrome?.runtime?.getManifest?.().update_url) {
+  devServerDetails.hidden = false;
+}
+
 ui.btnDevSync.addEventListener("click", async () => {
   const baseUrl = ui.inpDevUrl.value.trim().replace(/\/+$/, "");
   if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(baseUrl)) {

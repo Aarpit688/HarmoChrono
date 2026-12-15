@@ -44,7 +44,7 @@ HarmoChrono Studio requests only the minimum permissions required for real-time 
 - **`tabCapture`** & **`activeTab`**: Captures audio from the specific browser tab you choose when you click **Capture Current Tab**, strictly on explicit user gesture.
 - **`offscreen`**: Hosts the local Web Audio API (`AudioWorklet`) and WebGPU/WASM `Inference Worker` so audio stays uninterrupted when you close or reopen the Side Panel.
 - **`storage`**: Remembers lightweight UI flags (e.g., first-run device optimizer status and captured tab lifecycle tracking across Service Worker sleep).
-- **`host_permissions` (`https://huggingface.co/*`, `https://*.hf.co/*`)**: Used solely when you explicitly choose to download version-pinned, SHA-256-verified HarmoChrono `.onnx` model weights from HuggingFace. No user data or audio is ever transmitted in those requests.
+- **`host_permissions` (`https://huggingface.co/VoVanPhuc/HarmoChrono/*`, `https://*.hf.co/*`)**: Used solely when you explicitly choose to download version-pinned, SHA-256-verified HarmoChrono `.onnx` model weights from the HarmoChrono Hugging Face repository (and its LFS/Xet CDN redirects). No user data or audio is ever transmitted in those requests.
 
 ---
 
