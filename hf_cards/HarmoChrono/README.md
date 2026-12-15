@@ -117,8 +117,7 @@ Conditioned on a 192-dim L2-normalized **CAM++** (`speakers/campp_192.onnx`, Kal
 ## Quick Start (Zero PyTorch!)
 
 ```bash
-# From the HarmoChrono v1.2.0 SDK checkout
-python -m pip install .
+python -m pip install --upgrade "harmochrono>=1.2.0"
 harmochrono models
 
 # Default Voice Isolator 48 kHz (22.6M, stem-protected INT8 27.6 MB)

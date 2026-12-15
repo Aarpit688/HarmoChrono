@@ -1,10 +1,9 @@
 # HarmoChrono for LiveKit Agents
 
-This development build processes audio locally and returns one frame per input frame. Install the SDK and plugin from the same checkout. Use a step model with 10 ms hops. The processor rejects block models.
+Use speech enhancement or Voice Lock on LiveKit audio streams. The plugin processes audio locally and returns one frame per input frame. It uses single-frame models with 10 ms hops and installs the [HarmoChrono SDK](https://pypi.org/project/harmochrono/) automatically.
 
 ```bash
-# From the project root
-python -m pip install . ./integrations/livekit/livekit-plugins-harmochrono
+python -m pip install --upgrade "livekit-plugins-harmochrono>=1.2.0"
 ```
 
 ## Configure the stream
@@ -12,9 +11,8 @@ python -m pip install . ./integrations/livekit/livekit-plugins-harmochrono
 ```python
 from livekit.plugins import harmochrono
 
-# Use a local, metadata-stamped native model.
 processor = harmochrono.BVC(
-    onnx_path="/path/to/step/model_int8.onnx",
+    model="base_16k",
     sample_rate=16000,
     device="cpu",
     threads=4,

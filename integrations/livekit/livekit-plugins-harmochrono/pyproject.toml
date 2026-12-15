@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "livekit-plugins-harmochrono"
 version = "1.2.0"
-description = "Local streaming voice isolation for LiveKit Agents at 16 or 48 kHz"
+description = "Local streaming voice isolation, speech enhancement and target speaker extraction for LiveKit Agents"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
@@ -19,6 +19,8 @@ keywords = [
   "noise-cancellation",
   "bvc",
   "voice-isolation",
+  "speech-enhancement",
+  "target-speaker-extraction",
   "harmochrono",
   "onnx",
   "real-time",

@@ -5,10 +5,9 @@
 ## Installation
 
 ```bash
-# From the repository root
-python -m pip install .
+python -m pip install --upgrade "harmochrono>=1.2.0"
 # Optional: NVIDIA CUDA / TensorRT acceleration (Ubuntu / Windows)
-python -m pip install ".[gpu]"
+python -m pip install --upgrade "harmochrono[gpu]>=1.2.0"
 harmochrono models
 ```
 

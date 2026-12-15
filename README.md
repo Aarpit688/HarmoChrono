@@ -34,16 +34,18 @@ In Chrome, use **Hold to hear original** for an instant comparison or replay the
 
 ## Python quick start
 
-The **v1.2.0 SDK** runs all nine presets locally without PyTorch. Install from this checkout for the new commands. The PyPI release `1.1.0` supports the original four voice presets.
+The [Python SDK](https://pypi.org/project/harmochrono/) runs all nine presets locally without PyTorch. Upgrade to 1.2.0 or later for the new speech enhancement presets, Music Splitter and Voice Lock.
 
 ```bash
-python -m pip install .
+python -m pip install --upgrade "harmochrono>=1.2.0"
 harmochrono clean noisy.wav clean.wav --model se_base_48k
 harmochrono separate song.wav --output-dir stems/
 harmochrono lock meeting.wav speaker.wav --reference voice.wav --mode keep
 ```
 
 Use `harmochrono models` to list presets and `harmochrono bench --model sep_base_48k --device cpu` to measure your device.
+
+For LiveKit Agents, install the [LiveKit plugin](https://pypi.org/project/livekit-plugins-harmochrono/) with `python -m pip install --upgrade "livekit-plugins-harmochrono>=1.2.0"`. It includes the SDK and supports speech enhancement and Voice Lock.
 
 [Python examples](docs/USAGE.md#music-and-speaker-selection) · [Streaming API](docs/STREAMING.md) · [CLI and GPU examples](docs/USAGE.md) · [Pipecat](integrations/pipecat/harmochrono_filter.py) · [LiveKit Agents](integrations/livekit/livekit-plugins-harmochrono/README.md) · [Microphone example](examples/stream_microphone.py)
 
