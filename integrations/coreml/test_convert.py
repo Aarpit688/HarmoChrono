@@ -107,7 +107,7 @@ OUTS = ["delta", "state"]
 def test_parity_flags_non_finite_outputs():
     ref = [[np.ones(4, np.float32), np.ones(3, np.float32)]]
     bad = lambda f: {"delta": np.ones(4, np.float32), "state": np.array([1, np.nan, 1], np.float32)}
-    problems = check_parity(bad, [{}], ref, OUTS, min_snr_db=80)
+    problems, _ = check_parity(bad, [{}], ref, OUTS, min_snr_db=80)
     assert problems and "non-finite" in problems[0]
 
 
@@ -115,13 +115,30 @@ def test_parity_handles_silent_references():
     ref = [[np.zeros(4, np.float32), np.ones(3, np.float32)]]
     good = lambda f: {"delta": np.zeros(4, np.float32), "state": np.ones(3, np.float32)}
     loud = lambda f: {"delta": np.full(4, 0.1, np.float32), "state": np.ones(3, np.float32)}
-    assert check_parity(good, [{}], ref, OUTS, min_snr_db=80) == []
-    assert "silent" in check_parity(loud, [{}], ref, OUTS, min_snr_db=80)[0]
+    assert check_parity(good, [{}], ref, OUTS, min_snr_db=80) == ([], float("inf"))
+    assert "silent" in check_parity(loud, [{}], ref, OUTS, min_snr_db=80)[0][0]
 
 
 def test_parity_flags_low_snr_and_snr_edges():
     ref = [[np.ones(4, np.float32), np.ones(3, np.float32)]]
     off = lambda f: {"delta": np.ones(4, np.float32) * 1.1, "state": np.ones(3, np.float32)}
-    assert "SNR" in check_parity(off, [{}], ref, OUTS, min_snr_db=80)[0]
+    assert "SNR" in check_parity(off, [{}], ref, OUTS, min_snr_db=80)[0][0]
     assert snr_db(np.zeros(3), np.zeros(3)) == float("inf")
     assert snr_db(np.zeros(3), np.ones(3)) == float("-inf")
+
+
+def test_parity_success_path_predicts_once_per_feed():
+    """The reported worst SNR comes from the validated predictions, not from new calls."""
+    feeds = [{"k": i} for i in range(9)]
+    refs = [[np.full(4, i + 1.0, np.float32), np.ones(3, np.float32)] for i in range(9)]
+    calls = []
+
+    def predictor(feed):
+        calls.append(feed["k"])
+        drift = 1e-6 if len(calls) <= len(feeds) else 0.5  # would fail if called again
+        return {"delta": refs[feed["k"]][0] * (1 + drift), "state": np.ones(3, np.float32)}
+
+    problems, worst = check_parity(predictor, feeds, refs, OUTS, min_snr_db=80)
+    assert problems == []
+    assert calls == list(range(9))
+    assert 110 < worst < 130  # ~120 dB from the 1e-6 error, not 0 dB from a tenth call

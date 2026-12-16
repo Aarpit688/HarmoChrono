@@ -163,9 +163,16 @@ def snr_db(ref: np.ndarray, test: np.ndarray) -> float:
     return float(10 * np.log10(sig / err))
 
 
-def check_parity(predict, feeds, refs, out_names, min_snr_db: float, silent_atol: float = 1e-6) -> list[str]:
-    """Predict once per feed and compare every output. Returns a list of violations."""
+def check_parity(
+    predict, feeds, refs, out_names, min_snr_db: float, silent_atol: float = 1e-6
+) -> tuple[list[str], float]:
+    """Predict once per feed and compare every output.
+
+    Returns the violations and the worst SNR over the non-silent outputs, both from the same
+    single prediction per feed (inf when every compared output matched exactly).
+    """
     problems = []
+    worst = float("inf")
     for k, (feed, ref) in enumerate(zip(feeds, refs)):
         got = predict(feed)
         for name, r in zip(out_names, ref):
@@ -179,9 +186,10 @@ def check_parity(predict, feeds, refs, out_names, min_snr_db: float, silent_atol
                     problems.append(f"feed {k} {name}: reference is silent, prediction max {np.max(np.abs(g)):.2e}")
             else:
                 snr = snr_db(np.asarray(r), g)
+                worst = min(worst, snr)
                 if snr < min_snr_db:
                     problems.append(f"feed {k} {name}: SNR {snr:.1f} dB < {min_snr_db} dB")
-    return problems
+    return problems, worst
 
 
 def main() -> None:
@@ -238,19 +246,13 @@ def main() -> None:
         # Parity on the CPU so the check is deterministic; per-unit numbers come from bench.py.
         cpu = ct.models.MLModel(str(path), compute_units=ct.ComputeUnit.CPU_ONLY)
         min_snr = args.min_snr_fp32 if prec == "fp32" else args.min_snr_fp16
-        problems = check_parity(cpu.predict, feeds, refs, out_names, min_snr)
+        problems, worst = check_parity(cpu.predict, feeds, refs, out_names, min_snr)
         if problems:
             failed = True
             print(f"{path}: FAILED parity ({len(problems)} problems)")
             for p in problems[:20]:
                 print("  " + p)
         else:
-            worst = min(
-                snr_db(np.asarray(r), np.asarray(cpu.predict(f)[n], np.float32))
-                for f, ref in zip(feeds, refs)
-                for n, r in zip(out_names, ref)
-                if np.any(r)
-            )
             print(f"{path}: OK, {len(feeds)} feeds incl. a 0.8 FS 750 Hz tone, every output finite,"
                   f" worst SNR {worst:.1f} dB (limit {min_snr} dB)")
     if failed:

@@ -57,8 +57,19 @@ MacBook Pro M1 (2020), macOS 27.2, coremltools 9.0, ONNX Runtime 1.22.1, [snapsh
 
 On the same Mac, `harmochrono bench --model sep_base_48k --variant int8 --device cpu --threads 4` (full step incl. STFT) gave p50 7.68 ms, p99 17.76 ms, RTF 0.85, 743 / 6,000 over budget. Timing runs on a loaded machine kept the same order with longer tails.
 
+Apple M4 Max on battery, macOS 27.2.1, Python 3.12.13, the same versions and snapshot, model calls only, 100 warm-ups, four ONNX Runtime threads (measured by @vovanphuc):
+
+| Graph | Runtime | Units | p50 ms | p95 ms | p99 ms | RTF | Calls over budget |
+|---|---|---|---:|---:|---:|---:|---:|
+| 10 ms | ONNX Runtime INT8 | CPU | 5.47 | 5.93 | 6.76 | 0.549 | 18 / 6,000 |
+| 10 ms | ONNX Runtime FP32 | CPU | 5.97 | 6.34 | 7.20 | 0.599 | 20 / 6,000 |
+| 10 ms | Core ML FP32 | CPU | 4.14 | 4.46 | 4.74 | 0.419 | 0 / 6,000 |
+| 80 ms | Core ML FP32 | CPU + GPU | 7.94 | 8.78 | 8.96 | 0.100 | 0 / 300 |
+
+On the M4 Max, the full SDK step (STFT and state updates included) on the 10 ms FP32 CPU package had a p99 of 5.56 ms with 0 / 2,000 overruns, and the 20 s vocals SNR against ONNX Runtime was 102.7 dB (10 ms, CPU) and 102.8 dB (80 ms, CPU + GPU).
+
 - Live use in an app: the 10 ms graph in FP32 on the CPU gives the lowest delay, and the CPU keeps running when an iOS app is in the background (apps cannot use the GPU there).
 - The 10 ms graph is too small for the GPU and the Neural Engine: per-call overhead dominates. The 80 ms graph suits the GPU.
-- Not measured yet: iPhone and iPad devices, energy.
+- Not measured yet: iPhone and iPad devices, energy. FP16 drift is tracked in #3.
 
 The converted packages are derived from the pretrained weights and stay under [CC BY-NC-SA 4.0](../../WEIGHTS_LICENSE.md).
