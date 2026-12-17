@@ -6,13 +6,14 @@
 
 **Clean speech, separate vocals from music, or keep one speaker in a conversation.**
 
+[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-HarmoChrono%20Studio-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)
 [![Live Browser Demo](https://img.shields.io/badge/Live%20Demo-WebGPU%20%2F%20WASM%20Space-10b981?logo=huggingface)](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)
 [![Hugging Face Weights](https://img.shields.io/badge/Hugging%20Face-HarmoChrono-f59e0b?logo=huggingface)](https://huggingface.co/VoVanPhuc/HarmoChrono)
 [![Code License](https://img.shields.io/badge/Code%20License-Apache%202.0-blue.svg)](LICENSE)
 [![Weights License](https://img.shields.io/badge/Research%20Weights-CC--BY--NC--SA--4.0-orange.svg)](WEIGHTS_LICENSE.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](pyproject.toml)
 
-**[Try Studio in your browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)** · **[Install the Chrome extension](chrome_extension/README.md)** · [Python quick start](#python-quick-start) · [Core ML for Apple devices](integrations/coreml/README.md) · [Benchmarks](docs/BENCHMARKS.md)
+**[Install Chrome Extension](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** · **[Try Studio in your browser](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU)** · [Python quick start](#python-quick-start) · [Core ML for Apple devices](integrations/coreml/README.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 [![Play the 1:08 HarmoChrono Studio demo with Voice Clean, Voice Lock and Music Splitter.](media-kit/preview.png)](https://cdn.jsdelivr.net/gh/vovanphuc/HarmoChrono@2207c399edbf818e5782fa1e91decdc3b2c8cbbb/media-kit/demo.mp4)
 
@@ -22,7 +23,7 @@
 
 ## HarmoChrono Studio
 
-Use the [Chrome extension v1.1.0](chrome_extension/README.md) on a playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. Studio downloads [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) on demand and runs them locally with WebGPU or WebAssembly.
+Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** ([extension docs & build from source](chrome_extension/README.md)) to process any playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. Studio downloads [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) on demand and runs them locally with WebGPU or WebAssembly.
 
 | Tool | What you can do | Audio |
 |---|---|---|

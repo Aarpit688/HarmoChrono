@@ -2,11 +2,21 @@
 
 > Clean voices. Isolate speakers. Separate music. All in real time, right in your browser.
 
+[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-Install%20HarmoChrono%20Studio-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)
+
 100% on-device Chrome Manifest V3 extension powered by bundled `onnxruntime-web@1.22.0` (WebGPU zero-copy GPU-resident state + WASM SIMD) and `AudioWorklet`. Zero audio bytes or voiceprints ever leave your browser. See [PRIVACY.md](./PRIVACY.md).
 
 Voice Clean also offers Pro 48 kHz B8. Base 16 kHz remains the default for live capture. Check the device benchmark before using Pro on a call. Updated FP16 graphs download on the next load of each affected preset.
 
-## Install from source
+## Install from Chrome Web Store (Recommended)
+
+Install directly with one click from the **[Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** — no Node.js or manual build required.
+
+1. Click **Add to Chrome** on the [HarmoChrono Studio listing](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih).
+2. Pin **HarmoChrono Studio** in the Chrome toolbar and click its icon on any playing tab to open the Side Panel.
+3. Click **Capture current tab**, choose **Clean**, **Split**, or **Lock**, and download the selected model once (cached locally afterwards).
+
+## Install from source (Development)
 
 From the repository root, install the pinned dependencies and copy the browser runtime into the extension. This requires Node.js and npm.
 
