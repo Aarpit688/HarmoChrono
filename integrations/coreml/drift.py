@@ -39,8 +39,25 @@ def test_signal(seconds: float = 20.0, seed: int = 5) -> tuple[np.ndarray, list[
     x = bed + voice[:, None]
     a, b = int(10 * SR), int(12 * SR)
     x[a:b] = 0.8 * np.cos(2 * np.pi * 750 * t[a:b])[:, None]
-    segments = [("0-2 s", 0, 2 * SR), ("2-10 s", 2 * SR, a), ("tone 10-12 s", a, b), ("after tone 12-20 s", b, n)]
+    segments = []
+    for label, start, end in (("", 0, 2 * SR), ("", 2 * SR, a), ("tone ", a, b), ("after tone ", b, n)):
+        end = min(end, n)
+        if end > start:
+            segments.append((f"{label}{start/SR:g}-{end/SR:g} s", start, end))
     return x.astype(np.float32), segments
+
+
+def edge_errors(reference, candidate):
+    """Compare aligned vocals near silence. process_array resets the stream for each case."""
+    tone = (0.8 * np.cos(2 * np.pi * 750 * np.arange(15360) / SR)).astype(np.float32)
+    opposite = np.column_stack((tone, -tone))
+    for name, x in (("silence", np.zeros_like(opposite)), ("opposite phase", opposite)):
+        ref, _ = reference.process_array(x, SR)
+        got, _ = candidate.process_array(x, SR)
+        if ref.shape != x.shape or got.shape != x.shape or not np.isfinite([ref, got]).all():
+            raise ValueError(f"Invalid vocals for {name}")
+        err = got.astype(np.float64) - ref
+        yield name, float(np.max(np.abs(err))), float(np.sqrt(np.mean(err**2)))
 
 
 def main() -> None:
@@ -51,11 +68,15 @@ def main() -> None:
     ap.add_argument("--mlpackage", required=True, type=Path)
     ap.add_argument("--units", default="cpu", choices=sorted(UNITS))
     ap.add_argument("--seconds", type=float, default=20.0)
+    ap.add_argument("--edge-cases", action="store_true", help="Measure silence and opposite-phase tone errors")
     ap.add_argument("--min-snr", type=float, help="exit 1 if any segment is below this SNR (dB)")
     args = ap.parse_args()
+    if not np.isfinite(args.seconds) or args.seconds * SR < 1:
+        ap.error("--seconds must cover at least one sample")
 
     x, segments = test_signal(args.seconds)
-    ref_v, ref_a = MusicSeparator(args.onnx, threads=4).process_array(x, SR)
+    reference = MusicSeparator(args.onnx, threads=4)
+    ref_v, _ = reference.process_array(x, SR)
     sep = use_coreml(MusicSeparator(args.onnx, threads=4), args.mlpackage, args.units)
     v, a = sep.process_array(x, SR)  # the SDK raises FloatingPointError on non-finite output
     if v.shape != ref_v.shape or not np.isfinite(v).all() or not np.isfinite(a).all():
@@ -66,8 +87,11 @@ def main() -> None:
         seg = snr_db(ref_v[s:e], v[s:e])
         worst = min(worst, seg)
         print(f"  {name:20} {seg:6.1f} dB")
-    print(f"  {'whole ' + str(int(args.seconds)) + ' s':20} {snr_db(ref_v, v):6.1f} dB"
+    print(f"  {'whole ' + format(args.seconds, 'g') + ' s':20} {snr_db(ref_v, v):6.1f} dB"
           f"   (stems sum to the input: max |v + a - x| = {np.max(np.abs(v + a - x)):.1e})")
+    if args.edge_cases:
+        for name, peak, rms in edge_errors(reference, sep):
+            print(f"  {name:20} peak absolute error={peak:.3e} RMS error={rms:.3e}")
     if args.min_snr is not None and worst < args.min_snr:
         raise SystemExit(f"FAILED: worst segment {worst:.1f} dB < {args.min_snr} dB")
 

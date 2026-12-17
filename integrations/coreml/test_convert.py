@@ -8,14 +8,18 @@ ct = pytest.importorskip("coremltools")
 torch = pytest.importorskip("torch")
 onnx = pytest.importorskip("onnx")
 pytest.importorskip("onnx2torch")
-pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Core ML prediction needs macOS")
+requires_mac = pytest.mark.skipif(sys.platform != "darwin", reason="Core ML prediction needs macOS")
 
 from onnx import TensorProto, helper  # noqa: E402
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import drift  # noqa: E402
 from convert import (  # noqa: E402
     check_parity,
     fill_omitted_clip_bounds,
+    loud_tone_feed,
+    lower_voice_lock_reshapes,
+    make_feeds,
     make_fp16_selector,
     register_missing_torch_ops,
     snr_db,
@@ -37,6 +41,7 @@ def tiny_graph():
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
 
 
+@requires_mac
 def test_tiny_graph_converts_and_matches():
     from onnx2torch import convert as onnx_to_torch
 
@@ -79,6 +84,7 @@ def energy_graph():
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
 
 
+@requires_mac
 def test_fp16_package_keeps_large_fft_energy_finite():
     from onnx2torch import convert as onnx_to_torch
 
@@ -99,6 +105,66 @@ def test_fp16_package_keeps_large_fft_energy_finite():
     got = ml.predict({"m_in_ri": re, "s_in_ri": im})["magnitude"]
     assert np.isfinite(got).all()
     np.testing.assert_allclose(got, 2 * np.hypot(re, im), rtol=2e-3)
+
+
+@pytest.mark.parametrize("tail", [(1, 1, 320), (30, 1, 1)])
+def test_voice_lock_conditioning_preserves_both_fields(tail):
+    import onnxruntime as ort
+
+    def constant(name, dims, values):
+        tensor = helper.make_tensor(name, TensorProto.INT64, dims, values)
+        return helper.make_node("Constant", [], [name], value=tensor)
+
+    width = 6 * 2 * int(np.prod(tail))
+    x = helper.make_tensor_value_info("e_spk", TensorProto.FLOAT, [1, width])
+    outputs = [helper.make_tensor_value_info(n, TensorProto.FLOAT, [1, 6, *tail]) for n in ("a", "b")]
+    nodes = [
+        constant("shape", [6], [-1, 6, 2, *tail]),
+        constant("zero", [], [0]),
+        constant("one", [], [1]),
+        helper.make_node("Reshape", ["e_spk", "shape"], ["pair"]),
+        helper.make_node("Gather", ["pair", "zero"], ["a"], axis=2),
+        helper.make_node("Gather", ["pair", "one"], ["b"], axis=2),
+    ]
+    graph = helper.make_graph(nodes, "conditioning", [x], outputs)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+    model = onnx.shape_inference.infer_shapes(model)
+    lower_voice_lock_reshapes(model)
+    onnx.checker.check_model(model, full_check=True)
+    inferred = onnx.shape_inference.infer_shapes(model)
+    assert all(len(v.type.tensor_type.shape.dim) <= 5 for v in inferred.graph.value_info)
+    values = np.arange(width, dtype=np.float32).reshape(1, width)
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    for i, field in enumerate(session.run(None, {"e_spk": values})):
+        np.testing.assert_array_equal(field, values.reshape(1, 6, 2, *tail)[:, :, i])
+
+
+def test_voice_lock_feeds_use_native_rate_and_speaker_modes():
+    shapes = {"x_in_ri": [1, 8, 321, 2], "e_spk": [1, 192], "mode": [1]}
+    feeds = make_feeds(shapes, 3)
+    assert [f["mode"].item() for f in feeds] == [1.0, -1.0, 0.0]
+    np.testing.assert_allclose([np.linalg.norm(f["e_spk"]) for f in feeds], [1, 1, 0], atol=1e-6)
+    tone = loud_tone_feed(shapes, feeds[0])["x_in_ri"]
+    # 750 Hz at 16 kHz is bin 30 of a 640-point FFT.
+    np.testing.assert_allclose(tone[0, :, 30, 0], 128.0)
+
+
+def test_drift_reports_absolute_error_for_quiet_vocals():
+    class Mid:
+        def process_array(self, x, rate):
+            assert rate == 48000
+            return np.repeat(x.mean(axis=1, keepdims=True), 2, axis=1), None
+
+    class Leaky:
+        def process_array(self, x, rate):
+            return x * 0.01, None
+
+    silent, opposite = drift.edge_errors(Mid(), Leaky())
+    assert silent == ("silence", 0.0, 0.0)
+    assert opposite[0] == "opposite phase"
+    np.testing.assert_allclose(opposite[1:], [0.008, 0.008 / np.sqrt(2)], rtol=1e-6)
+    x, segments = drift.test_signal(0.4)
+    assert segments == [("0-0.4 s", 0, len(x))]
 
 
 OUTS = ["delta", "state"]

@@ -11,6 +11,7 @@ Tested with coremltools 9.0, torch 2.7.0, onnx2torch 1.5.15 on macOS (Apple sili
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +41,76 @@ def fill_omitted_clip_bounds(proto: onnx.ModelProto) -> None:
                 ins[idx] = name
         del node.input[:]
         node.input.extend(ins)
+
+
+def lower_voice_lock_reshapes(proto: onnx.ModelProto) -> None:
+    """Keep Voice Lock's conditioning heads within the Core ML rank limit.
+
+    The two heads select one of two fields per layer. Flatten the trailing
+    dimensions before the scalar Gather and restore them after it, so the
+    intermediate [batch, layers, 2, a, b, c] never needs to be materialized.
+    """
+    graph = proto.graph
+    if not any(i.name == "e_spk" for i in graph.input):
+        return
+    constants = {}
+    consumers = defaultdict(list)
+    for node in graph.node:
+        if node.op_type == "Constant":
+            for attr in node.attribute:
+                if attr.name == "value" and attr.t.data_type == onnx.TensorProto.INT64:
+                    constants[node.output[0]] = onnx.numpy_helper.to_array(attr.t)
+        for name in node.input:
+            consumers[name].append(node)
+
+    def scalar_gather(node, source):
+        return (
+            node.op_type == "Gather"
+            and node.input[0] == source
+            and node.input[1] in constants
+            and constants[node.input[1]].ndim == 0
+            and any(a.name == "axis" and a.i == 2 for a in node.attribute)
+        )
+
+    restore = {}
+    flattened = set()
+    unused_shapes = set()
+    public = {v.name for v in graph.output}
+    for node in graph.node:
+        if node.op_type != "Reshape":
+            continue
+        shape = constants.get(node.input[1])
+        if shape is None or shape.shape != (6,) or shape[0] != -1 or shape[2] != 2 or min(shape[1:]) <= 0:
+            continue
+        name = node.output[0]
+        users = consumers[name]
+        if name in public or not users or not all(scalar_gather(u, name) for u in users):
+            continue
+        flat = np.array([*shape[:3], np.prod(shape[3:])], dtype=np.int64)
+        graph.initializer.append(onnx.numpy_helper.from_array(flat, name + "_flat_shape"))
+        graph.initializer.append(onnx.numpy_helper.from_array(np.delete(shape, 2), name + "_field_shape"))
+        if node.input[1] not in public and len(consumers[node.input[1]]) == 1:
+            unused_shapes.add(node.input[1])
+        node.input[1] = name + "_flat_shape"
+        flattened.add(name)
+        for user in users:
+            restore[user.output[0]] = name + "_field_shape"
+
+    # Drop old shape constants and stale annotations from pre-inferred graphs.
+    for i in reversed(range(len(graph.value_info))):
+        if graph.value_info[i].name in flattened or graph.value_info[i].name in unused_shapes:
+            del graph.value_info[i]
+    for i in reversed(range(len(graph.node))):
+        node = graph.node[i]
+        name = node.output[0]
+        if name in unused_shapes:
+            del graph.node[i]
+        elif name in restore:
+            node.output[0] = name + "_flat"
+            reshape = onnx.helper.make_node(
+                "Reshape", [node.output[0], restore[name]], [name], name=name + "_restore"
+            )
+            graph.node.insert(i + 1, reshape)
 
 
 def register_missing_torch_ops() -> None:
@@ -73,6 +144,14 @@ def make_feeds(shapes: dict[str, list[int]], n: int, seed: int = 0) -> list[dict
             else:
                 scale = 0.05 if name in AUDIO_INPUTS else 0.1
                 f[name] = (rng.standard_normal(shape) * scale).astype(np.float32)
+        if "e_spk" in f and "mode" in f:
+            # Exercise keep, mute and neutral with the same conventions as VoiceLock.
+            mode = (1.0, -1.0, 0.0)[k % 3]
+            f["mode"].fill(mode)
+            if mode:
+                f["e_spk"] /= np.linalg.norm(f["e_spk"])
+            else:
+                f["e_spk"].fill(0)
         feeds.append(f)
     return feeds
 
@@ -80,14 +159,15 @@ def make_feeds(shapes: dict[str, list[int]], n: int, seed: int = 0) -> list[dict
 def loud_tone_feed(shapes: dict[str, list[int]], base: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """A 750 Hz cosine at amplitude 0.8 in both channels, as the SDK's STFT sees it.
 
-    Hann window 2048 at 48 kHz puts it in bin 32 with a coefficient of 409.6; its square
+    A 2048-sample Hann window at 48 kHz puts it in bin 32 with a coefficient of 409.6. Its square
     (167,772) overflows FP16 (max 65,504) unless the energy path stays in FP32.
     """
     f = dict(base)
     for name, shape in shapes.items():
         if name.endswith("_ri") and len(shape) == 4 and shape[-1] == 2:
             n_fft = 2 * (shape[2] - 1)
-            t = np.arange(n_fft) / 48000.0
+            rate = 16000 if n_fft == 640 else 48000
+            t = np.arange(n_fft) / rate
             win = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n_fft) / n_fft)
             spec = np.fft.rfft(0.8 * np.cos(2 * np.pi * 750.0 * t) * win)
             side = name.startswith("s_")  # identical channels: the side signal is silent
@@ -211,6 +291,7 @@ def main() -> None:
         raise SystemExit("Only fixed-shape graphs are supported")
 
     fill_omitted_clip_bounds(proto)
+    lower_voice_lock_reshapes(proto)
     register_missing_torch_ops()
     module = onnx_to_torch(proto).eval()
     feeds = make_feeds(shapes, 8)
