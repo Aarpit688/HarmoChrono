@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -66,6 +68,71 @@ def test_cli_models(capsys):
     assert {line.split()[0] for line in capsys.readouterr().out.splitlines()} == set(DEFAULT_MODELS)
     with pytest.raises(SystemExit):
         cli.main(["lock", "a.wav", "b.wav", "--mode", "mute"])
+    assert "keep and mute require --reference" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["clean", "missing.wav", "out.wav"],
+        ["separate", "missing.wav", "--output-dir", "stems"],
+        ["lock", "missing.wav", "out.wav", "--mode", "neutral"],
+        ["bench", "--input", "missing.wav"],
+    ],
+)
+def test_cli_missing_input(argv, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    assert "input file not found: missing.wav" in capsys.readouterr().err
+
+
+def test_cli_missing_reference(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    sf.write("call.wav", signal(1600), 16000)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit):
+        cli.main(["lock", "call.wav", "out.wav", "--reference", "voice.wav"])
+    assert "reference file not found: voice.wav" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (["clean", "", "out.wav"], "input path cannot be empty"),
+        (["bench", "--input", ""], "input path cannot be empty"),
+        (["bench", "--input", "."], "not a regular file"),
+        (["bench", "--model", "tse_16k", "--mode", "mute"], "require --reference"),
+        (["bench", "--model", "tse_16k", "--reference", ""], "reference path cannot be empty"),
+        (["bench", "--task", "lock", "--reference", "missing.wav"], "reference file not found"),
+    ],
+)
+def test_cli_rejects_invalid_audio_before_download(argv, message, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_cli_audio_stat_error(monkeypatch, capsys):
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path.name == "blocked.wav":
+            raise PermissionError(13, "Permission denied", str(path))
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: pytest.fail("downloaded a model"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["clean", "blocked.wav", "out.wav"])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "blocked.wav" in error and "Permission denied" in error
 
 
 @pytest.fixture
@@ -76,6 +143,39 @@ def models(monkeypatch):
     root = Path(folder)
     monkeypatch.setattr(runtime, "hf_hub_download", lambda **kw: str(root / kw["filename"]))
     return root
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Uses a Linux stdin pipe")
+@pytest.mark.parametrize("rate", [48000, 16000])
+def test_cli_bench_stdin_pipe(models, tmp_path, rate):
+    src = tmp_path / "audio.wav"
+    sf.write(src, signal(1440), rate)
+    model = models.resolve() / "se_base_48k/model_int8.onnx"
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "harmochrono.cli", "bench", "--input", "/dev/stdin",
+            "--onnx", str(model), "--device", "cpu", "--threads", "1", "--warmup", "0", "--frames", "1",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        input=src.read_bytes(),
+        capture_output=True,
+        timeout=30,
+    )
+    if rate == 48000:
+        assert result.returncode == 0, result.stderr.decode()
+        assert b"over budget=" in result.stdout
+    else:
+        # Confirm that bench read the pipe instead of using synthetic input.
+        assert result.returncode == 2
+        assert b"Benchmark expects 48000 Hz" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "options", [["--model", "tse_16k", "--mode", "neutral"], ["--model", "sep_base_48k"]]
+)
+def test_cli_bench_ignores_unused_reference(models, options, tmp_path):
+    args = ["bench", *options, "--reference", str(tmp_path / "missing.wav")]
+    assert cli.main(args + ["--device", "cpu", "--threads", "1", "--warmup", "0", "--frames", "1"]) == 0
 
 
 @pytest.mark.parametrize(
@@ -184,6 +284,7 @@ def test_speech_cli(models, tmp_path):
         ["clean", str(src), str(out), "--model", "se_pro_48k", "--variant", "int8_stem"],
         ["lock", str(src), str(out), "--reference", str(src), "--mode", "keep"],
         ["lock", str(src), str(out), "--mode", "neutral"],
+        ["lock", str(src), str(out), "--mode", "neutral", "--reference", str(tmp_path / "missing.wav")],
     ):
         assert cli.main(task + ["--device", "cpu", "--threads", "1"]) == 0
         assert sf.info(out).frames == 5407

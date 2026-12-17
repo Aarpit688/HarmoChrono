@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import stat
 import sys
 import time
 from pathlib import Path
@@ -31,10 +32,35 @@ def _resolve_cli_variant(args: argparse.Namespace, for_bench: bool = False) -> s
     return "int8"
 
 
+def _check_audio_path(name: str, path: str, *, allow_fifo: bool = False) -> None:
+    if not path:
+        raise ValueError(f"{name} path cannot be empty")
+    try:
+        mode = Path(path).stat().st_mode
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ValueError(f"{name} file not found: {path}") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot access {name} file {path}: {exc.strerror}") from exc
+    if not stat.S_ISREG(mode) and not (allow_fifo and stat.S_ISFIFO(mode)):
+        raise ValueError(f"{name} is not a regular file: {path}")
+
+
 def _load_model(args):
     task = args.cmd
     if task == "bench":
         task = args.task or DEFAULT_MODELS.get(args.model, {}).get("task", "clean")
+
+    # Validate only the audio the selected task will read, before downloading a model.
+    mode = None
+    if task == "lock":
+        mode = args.mode or ("neutral" if args.cmd == "bench" and args.reference is None else "keep")
+        if mode != "neutral":
+            if args.reference is None:
+                raise ValueError("keep and mute require --reference")
+            _check_audio_path("reference", args.reference)
+    if args.input is not None:
+        _check_audio_path("input", args.input, allow_fifo=args.cmd == "bench")
+
     api = {"clean": VoiceIsolator, "separate": MusicSeparator, "lock": VoiceLock}[task]
     kwargs = {
         "threads": args.threads,
@@ -60,12 +86,9 @@ def _load_model(args):
             revision=args.revision,
             **kwargs,
         )
-    if task == "lock":
-        mode = args.mode or ("neutral" if args.cmd == "bench" and not args.reference else "keep")
+    if mode is not None:
         model.set_mode(mode)
         if mode != "neutral":
-            if not args.reference:
-                raise ValueError("keep and mute require --reference")
             model.enroll(args.reference)
     return model
 
@@ -264,8 +287,6 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "bench" and (args.frames < 1 or args.warmup < 0):
         ap.error("Use positive --frames and nonnegative --warmup")
-    if args.cmd == "lock" and args.mode != "neutral" and not args.reference:
-        ap.error("keep and mute require --reference")
     if args.cmd == "separate" and not args.mix and (args.vocal_gain, args.music_gain) != (1, 1):
         ap.error("Use --mix PATH to render custom gains")
     try:
