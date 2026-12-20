@@ -53,6 +53,21 @@ The largest reported sample error after adding the two stems back together was `
 
 ## Voice Lock
 
+The [updated Voice Lock weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/56cf885996d29225df2b32ec8c1c0933cf729915/tse_16k) retain the same paths and CAM++ encoder. We compared checkpoint outputs on the same two-speaker mixtures. Scores average Keep and Mute SI-SDR. The ViMD result weights the three regions equally. The Multilingual LibriSpeech (MLS) result weights the seven languages equally.
+
+| Test set | Pairs | Previous | Updated |
+|---|---:|---:|---:|
+| ViMD Vietnamese | 226 | 3.44 dB | 6.12 dB |
+| MLS | 328 | 4.77 dB | 7.68 dB |
+
+Use a separate utterance for enrollment. Results can vary with the speaker and recording conditions. Japanese and French declined on FLEURS. Some three-speaker mixes and solo speech also regressed.
+
+In two 60-second Keep tests on the Core Ultra 9 with four CPU threads, INT8 took 6.21 and 6.24 ms on average per 10 ms hop. Across both runs, 19 of 12,000 calls exceeded 10 ms. In a separate Chrome 144 headless Vulkan test on RTX 3060, WebGPU B8 FP32 had a real-time factor of 0.574 and no calls over 80 ms in 750 blocks. Measurements exclude enrollment and device buffers.
+
+With ONNX Runtime 1.23.2 on RTX 5090, CUDA Graph replay distorted audio from both generations of Voice Lock FP32 weights. The source SDK disables replay and TF32 for the two standard Voice Lock FP32 filenames on CUDA. On older SDKs, use `cuda_graph=False` for FP32. CUDA FP16 retained graph replay in these tests.
+
+### Earlier development results
+
 The [v1.2 speaker extraction evaluation](https://huggingface.co/VoVanPhuc/HarmoChrono/blob/ec6bfd3a121a8869eebb41ed5497626d6cca96ad/README.md) used speaker-disjoint development mixtures with two voices at 0 dB. Keep scores the enrolled voice. Mute scores the other voice after suppressing the enrolled speaker.
 
 | Development set | Keep SI-SDR | Mute SI-SDR |

@@ -31,6 +31,7 @@ datasets:
 - SPARCO-project/benchmark_DEMAND_noise
 - FluidInference/musan
 - google/fleurs
+- facebook/multilingual_librispeech
 metrics:
 - dnsmos
 - nisqa
@@ -48,7 +49,7 @@ metrics:
 **New in `v1.2.0`** (all packaged inside this single repository with 100% backward compatibility for `v1.1` presets):
 - 🧹 **`se_base_48k` & `se_pro_48k` (Heavy Speech Enhancement, 48 kHz, `52.67 ms`):** Studio-grade denoising for extreme street, blender, baby-crying, and cafe noise — matching/surpassing offline 55M MossFormer2 on many real-world wild clips while running causally.
 - 🎵 **`sep_base_48k` & `sep_pro_48k` (Stereo Music Separation / Live Karaoke, 48 kHz, `52.67 / 72.67 ms`):** Exact stereo complement (`vocals + accompaniment == mixture` to `6.0e-8`), **`7.30–7.41 dB` median `cSDR` (`7.62–7.83 dB` median `uSDR`)** on the **locked MUSDB18-HQ Test Set (50 songs)**, and **`RTF 0.59`** on 4 CPU threads (`sep_base_48k` INT8, `15.7 MB`).
-- 🎯 **`tse_16k` + `speakers/campp_192.onnx` (Multilingual Target Speaker Extraction, 16 kHz, `50.0 ms`):** Enroll any 2–5s voice sample to **Keep (`+1`)** or **Mute (`-1`)** one specific speaker in overlapping multilingual speech (**VI / EN / 15+ languages**), running at **`5.28 ms` p50 (`RTF 0.53`)** on 4 CPU threads (`14.3 MB` INT8) and **`RTF 0.61`** on Chrome WebGPU.
+- 🎯 **Voice Lock** uses `tse_16k` with the same `speakers/campp_192.onnx` encoder. Enroll 2–5 seconds of one clear voice to keep or mute that speaker. See Track C for measured results and CUDA settings.
 - ⚡ **Pure-WebGPU Zero-Softplus Exports:** All browser graphs (`model_block64_fp16.onnx`, `model_wgpu_b8_{fp16,fp32}.onnx`) eliminate every WebGPU CPU-fallback op (`0 Softplus`, `0 Conv`), delivering **~11× faster WebGPU execution** with zero-copy GPU-resident state in Chrome.
 
 > **Licensing:** All source code, SDK, ONNX exporters, browser runtimes, and `speakers/campp_192.onnx` (`3D-Speaker`) are **Apache-2.0**. Pre-trained HarmoChrono weights are **CC-BY-NC-SA-4.0**. See [`WEIGHTS_LICENSE.md`](WEIGHTS_LICENSE.md).
@@ -62,7 +63,7 @@ metrics:
 | **Voice AI / ASR / Calls** *(keep natural voice)* | `base_16k` / `pro_16k` / `base` / `pro` | `16 / 48 kHz` | `50.0 / 52.7 ms` | `13.1–27.6 MB` | Balanced Voice Isolator trained for low WER, high transparency & low bystander leakage. |
 | **Extreme Outdoor / Street / Blender / Cafe Noise** | **`se_base_48k`** / **`se_pro_48k`** | `48 kHz` | `52.67 ms` | `14.8 / 25.2 MB` | Heavy Speech Enhancement tuned for harsh real-world noise (MossFormer2-grade at 52.7 ms). |
 | **Live Karaoke / Stereo Vocal & Music Separation** | **`sep_base_48k`** / **`sep_pro_48k`** | `48 kHz Stereo` | `52.67 / 72.67 ms` | `15.7 / 28.0 MB` | Exact stereo sum (`6e-8`), `7.30–7.41 dB` locked MUSDB18-HQ test `cSDR`; `sep_base_48k` runs realtime on CPU & WebGPU. |
-| **Lock / Mute One Specific Speaker (Overlapping Talk)** | **`tse_16k`** + `speakers/campp_192.onnx` | `16 kHz` | `50.0 ms` | `14.3 MB` | Enroll 2–5s target voice to **Keep (`+1`)**, **Mute (`-1`)**, or **Neutral (`0`)** in real time (`RTF 0.53` CPU / `0.61` WebGPU). |
+| **Lock / Mute One Specific Speaker** | **`tse_16k`** + `speakers/campp_192.onnx` | `16 kHz` | `50.0 ms` | `14.3 MiB` | Use Keep (+1), Mute (−1) or Neutral (0). |
 
 ---
 
@@ -80,8 +81,8 @@ Algorithmic delay uses the exact causal STFT + lookahead formula: `(N_FFT - Hop 
 | **`se_pro_48k/`** | **Heavy SE** | `22.6M` | `48k` Mono | `52.67 ms` | `25.2 MB` *(stem `33.0 MB`)* | — | `45.2 MB` | `RTF ~0.90` | File / B64 Space |
 | **`sep_base_48k/`** | **Music Sep** | `14.1M` | `48k` Stereo | `52.67 ms` | `15.7 MB` | `27.9 MB` | `28.5 MB` | **`p50 5.89 ms` (`RTF 0.59`)** | **`RTF 0.766`** (`p50 7.56 ms`, `0.67%` over) |
 | **`sep_pro_48k/`** | **Music Sep** | `25.8M` | `48k` Stereo | `72.67 ms` | `28.0 MB` *(`35.5 dB` parity)* | — | `51.4 MB` | **`p50 9.19 ms` (`RTF 0.92`, `0%` over)** | File / B64 Space |
-| **`tse_16k/`** | **Voice Lock TSE** | `13.8M` | `16k` Mono | `50.00 ms` | `14.3 MB` | `27.0 MB` | `27.5 MB` | **`p50 5.28 ms` (`RTF 0.53`)** | **`RTF 0.614`** (`p50 5.92 ms`, `0` underruns) |
-| `speakers/` | `campp_192.onnx` | `7.2M` | `16k` Fbank | Once on enroll | `27.0 MB` *(FP32)* | — | — | `< 40 ms` / 3s enroll | WASM `< 80 ms` / enroll |
+| **`tse_16k/`** | **Voice Lock TSE** | `13.8M` | `16k` Mono | `50.00 ms` | `14.3 MiB` | `30.7 MiB` | `31.7 MiB` | **`RTF 0.62`** | **`RTF 0.574`** (p50 45.63 ms per 80 ms block) |
+| `speakers/` | `campp_192.onnx` | `7.2M` | `16k` Fbank | Once on enroll | `27.0 MB` *(FP32)* | — | — | 119–200 ms for 2.4 s including encoder setup on the tested CPU | Separate from streaming |
 
 ---
 
@@ -100,17 +101,24 @@ Evaluated **once** on the locked 50-song `MUSDB18-HQ/test` split using both full
 
 ## 🎯 Track C — Multilingual Target Speaker Extraction (`tse_16k`, 16 kHz, `50.0 ms`)
 
-Conditioned on a 192-dim L2-normalized **CAM++** (`speakers/campp_192.onnx`, Kaldi 80-Mel Fbank + CMN) speaker embedding and `mode ∈ {+1.0 Keep, -1.0 Mute, 0.0 Neutral}`:
+The 16 kHz separator was fine-tuned from the earlier weights. CAM++ supplies the same normalized 192-dimensional embedding. Enroll a single speaker for Keep (+1) or Mute (−1). Neutral (0) needs no enrollment. The activity output tracks the requested speaker in Keep mode and the output voice in Mute and Neutral.
 
-| Speaker-Disjoint Dev Suite (`0 dB` 2-talker) | Keep (`+1`) SI-SDR | Mute (`-1`) Kept SI-SDR | Target-Absent (`TA-M`) Output Level |
+We evaluated the source checkpoints on controlled two-speaker mixtures. Each score averages Keep and Mute SI-SDR in dB. Higher is better. The [previous weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/d50368440d176bfb8a697257168e6db653bb4ed4/tse_16k) use the same interface.
+
+| Evaluation | Pairs | Previous | Current |
 |---|---:|---:|---:|
-| **English (`EN`, 12 pairs)** | **`8.82 dB`** | **`8.65 dB`** | **`-42+ dBFS`** |
-| **Vietnamese (`VI`, 12 pairs)** | **`6.83 dB`** (`+6.70` SI-SDRi) | **`6.24 dB`** | **`-42.80 dBFS`** |
-| **Vietnamese Same-Gender Hard (`16` closest CAM++ pairs, `cos=0.446`)** | **`3.36 dB`** (`+3.34` SI-SDRi) | **`2.29 dB`** | **`-32.03 dBFS`** |
-| **Multilingual (`15` FLEURS languages)** | **`4.45 dB`** | **`3.53 dB`** | **`-34+ dBFS`** |
+| ViMD Vietnamese, equal weight for each of three regions | 226 | 3.44 | 6.12 |
+| Multilingual LibriSpeech, equal weight for each of seven languages | 328 | 4.77 | 7.68 |
+| FLEURS Vietnamese | 48 | 0.33 | 2.80 |
+| FLEURS, 15 additional languages | 360 | 2.38 | 4.51 |
 
-- **TSAD Output Head Semantics:** Supervised on the active output reference — display as **"Target Speaker Active"** in `Keep (+1)` mode and **"Output Voice Activity"** in `Mute (-1)` / `Neutral (0)` modes.
-- **Honest real-world behavior:** Strong `9–10/10` separation on real Microsoft DNS5 Blind Headset recordings and EN/VI multi-host podcasts (including same-gender Vietnamese hosts in `Cởi Mở`, `Bít Tất`, `Have A Sip`, `All-In`, `Waveform`); highly reverberant far-field speakerphones and 3+ simultaneous overlapping voices still exhibit partial bleed.
+ViMD and MLS use separate enrollment utterances. FLEURS uses disjoint excerpts of a recording and lacks speaker IDs. FLEURS Japanese and French declined by 0.64 and 0.05 dB. Three-speaker mixtures, similar voices and solo speech can still regress. These scores do not guarantee quality on live calls. A separate INT8 export check on 19 short mixtures improved from 2.13 to 3.94 dB on average, with gains in 12 cases.
+
+**Streaming notes**
+
+- Native INT8 ran on four threads of a Core Ultra 9 285K. In two 60-second Keep runs, 19 of 12,000 calls took over 10 ms. Chrome 144 WebGPU FP32 on an RTX 3060 had zero calls over 80 ms on 750 blocks in a headless Vulkan test. Browser WASM exceeded real time on an i5-11400F. FP16 requires shader-f16 support.
+- For CUDA FP32 on RTX 5090 with ONNX Runtime 1.23.2, use `cuda_graph=False` on both single-frame and B8 exports. CUDA Graph replay produced incorrect audio on both generations of FP32 weights in this setup. Native CUDA FP16 passed with graph replay.
+- Framing delay is 50 ms for a single frame, 120 ms for B8 and 680 ms for B64. Timings exclude enrollment, device buffers and I/O.
 
 ---
 

@@ -23,7 +23,7 @@
 
 ## HarmoChrono Studio
 
-Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** ([extension docs & build from source](chrome_extension/README.md)) to process any playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. Studio downloads [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) on demand and runs them locally with WebGPU or WebAssembly.
+Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** ([extension docs & build from source](chrome_extension/README.md)) to process any playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. The browser demo and unpacked extension from this checkout download [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/56cf885996d29225df2b32ec8c1c0933cf729915) on demand and run them locally with WebGPU or WebAssembly. The existing Chrome Web Store package still pins the earlier Voice Lock weights.
 
 | Tool | What you can do | Audio |
 |---|---|---|
@@ -57,7 +57,9 @@ For LiveKit Agents, install the [LiveKit plugin](https://pypi.org/project/liveki
 | Voice isolation | **5.68 ms** median per 10 ms hop | Base 48 kHz, INT8, 4 CPU threads |
 | Voice Clean | **0.651 RTF** · **7.15 ms** p95 per hop | 48 kHz, Chrome 144, RTX 3060, WebGPU FP32, 60 s |
 | Music Splitter | **7.30 dB** vocals · **14.00 dB** backing | Base, median cSDR on 50 MUSDB18-HQ test songs |
-| Voice Lock | **8.82 dB** English · **6.83 dB** Vietnamese | Keep mode, SI-SDR on 12 development pairs per language at 0 dB |
+| Voice Lock | **6.12 dB** Vietnamese · **7.68 dB** multilingual | Mean Keep and Mute SI-SDR on 226 ViMD and 328 MLS two-speaker mixtures |
+
+For Voice Lock FP32 on CUDA with an older SDK, set `cuda_graph=False` to avoid incorrect audio on RTX 5090. See [Voice Lock validation](docs/BENCHMARKS.md#voice-lock) for the setup and limitations.
 
 An RTF below 1 means processing keeps up with playback on average. Browser buffering adds latency. Check **Settings → Device → Benchmark** in the extension to test your hardware.
 
@@ -72,7 +74,7 @@ An RTF below 1 means processing keeps up with playback on average. Browser buffe
 ## Licensing & Attribution
 
 - [Apache 2.0](LICENSE) covers the source code, runtime and integrations.
-- [CC BY-NC-SA 4.0](WEIGHTS_LICENSE.md) covers the pretrained HarmoChrono weights. See the [model card](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/7e4eb9ac9a3d1306b8dbe00a8eda789929dd2e9b) for the speaker encoder and individual artifacts.
+- [CC BY-NC-SA 4.0](WEIGHTS_LICENSE.md) covers the pretrained HarmoChrono weights. See the [model card](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/56cf885996d29225df2b32ec8c1c0933cf729915) for the speaker encoder and individual artifacts.
 
 > [!NOTE]
 > 🚀 **Commercial Use Roadmap** — For the next release, we aim to retrain HarmoChrono from scratch using only commercially permissible datasets, with the goal of making the new model weights available for both personal and commercial use.
