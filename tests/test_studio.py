@@ -329,3 +329,40 @@ def test_step_and_block_fp32_match(models, api, preset):
             model.set_embedding(signal(192))
         outputs.append(model.process_array(x))
     np.testing.assert_allclose(outputs[0], outputs[1], atol=2e-5, rtol=2e-4)
+
+
+@pytest.mark.parametrize(
+    "api,filename,guard",
+    [
+        (VoiceLock, "model.onnx", True),
+        (VoiceLock, "model_wgpu_b8_fp32.onnx", True),
+        (VoiceLock, "model_fp16.onnx", False),
+        (VoiceLock, "model_wgpu_b8_fp16.onnx", False),
+        (VoiceIsolator, "model.onnx", False),
+        (MusicSeparator, "model_wgpu_b8_fp32.onnx", False),
+    ],
+)
+def test_cuda_graph_policy_for_voice_lock_fp32(monkeypatch, api, filename, guard):
+    """Inspect provider options before loading weights or initializing a GPU."""
+    calls = []
+
+    class SessionProbe(Exception):
+        pass
+
+    def probe(*args, providers, **kwargs):
+        calls.append(providers[0])
+        raise SessionProbe
+
+    monkeypatch.setattr(runtime.ort, "InferenceSession", probe)
+    with pytest.raises(SessionProbe):
+        api.from_onnx(filename, device="cuda:1")
+    name, options = calls[0]
+    assert name == "CUDAExecutionProvider"
+    assert options["device_id"] == 1
+    if guard:
+        assert len(calls) == 1
+        assert not options.get("enable_cuda_graph")
+        assert options["use_tf32"] == 0
+    else:
+        assert options["enable_cuda_graph"]
+        assert "use_tf32" not in options

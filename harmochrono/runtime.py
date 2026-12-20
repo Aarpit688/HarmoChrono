@@ -179,8 +179,18 @@ class _StreamingModel:
         so.inter_op_num_threads = 1
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
+        # Voice Lock FP32 diverged from CPU with CUDA Graph replay on RTX 5090
+        # and ORT 1.23.2. Keep GPU I/O binding and use full FP32 on both exports.
+        lock_fp32 = (
+            self.task == "lock"
+            and target_kind == "cuda"
+            and self.onnx_path.name in ("model.onnx", "model_wgpu_b8_fp32.onnx")
+        )
         want_cuda_graph = (
-            bool(cuda_graph) and (target_kind == "cuda") and not _is_quantized_int_path(self.onnx_path)
+            not lock_fp32
+            and bool(cuda_graph)
+            and target_kind == "cuda"
+            and not _is_quantized_int_path(self.onnx_path)
         )
         providers = _build_providers(
             target_kind=target_kind,
@@ -190,6 +200,8 @@ class _StreamingModel:
             trt_cache_dir=trt_cache_dir,
         )
 
+        if lock_fp32:
+            providers[0][1]["use_tf32"] = 0
         self.cuda_graph_enabled = False
         try:
             self.sess = ort.InferenceSession(str(self.onnx_path), so, providers=providers)
