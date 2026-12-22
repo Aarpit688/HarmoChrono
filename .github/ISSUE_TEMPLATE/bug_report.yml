@@ -1,0 +1,43 @@
+name: Bug report
+description: Something does not work or sounds wrong
+labels: [bug]
+body:
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where did it happen?
+      options:
+        - Chrome extension
+        - Browser demo
+        - Python SDK or command line
+        - LiveKit plugin
+        - Pipecat filter
+        - Core ML
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the steps or the command. For sound problems, describe what you hear. Do not attach private recordings.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Computer
+      placeholder: Windows 11, Ryzen 7 7840U with integrated graphics, 16 GB
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and model
+      placeholder: Extension 1.2.0, Music Splitter Base. Or harmochrono 1.2.0, se_base_48k
+  - type: textarea
+    id: logs
+    attributes:
+      label: Benchmark or error output
+      description: "Extension: Settings, Device, Benchmark. Python: the full error message."
+      render: text

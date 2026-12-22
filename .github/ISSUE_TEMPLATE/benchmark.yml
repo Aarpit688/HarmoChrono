@@ -1,0 +1,19 @@
+name: Speed on my device
+description: Share how fast HarmoChrono runs on your computer or phone
+labels: [benchmark]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: MacBook Air M2, macOS 27. Or ThinkPad with Intel Arc 140V, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result
+      description: "Extension: Settings, Device, Benchmark. Python: harmochrono bench --model se_base_48k --device cpu"
+      render: text
+    validations:
+      required: true
