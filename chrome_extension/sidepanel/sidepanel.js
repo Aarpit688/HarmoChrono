@@ -173,8 +173,9 @@ let localTseQa = null;
 let localTseMode = 1.0;
 
 // Local Sandbox state
-let sandboxInput = null; // { name, sampleRate, left, right, duration }
-let sandboxResult = null; // { kind, modelId, sampleRate, aL, aR, bL, bR, rtf, totalMs, audioSec, maxComplementErr }
+let fileCancelled = false;
+let sandboxInput = null; // { name, sampleRate, channels, duration, truncated, buffer }
+let sandboxResult = null; // { kind, modelId, sampleRate, a, b }. a and b are AudioBuffers: processed or vocals, original or accompaniment
 let sandboxAudioCtx = null;
 let sandboxSrcA = null;
 let sandboxSrcB = null;
@@ -429,8 +430,8 @@ function renderCacheBadges() {
   ui.tseModelBadge.textContent = currentState?.tse?.enrolled ? "Voice locked" : "16 kHz";
   ui.selSeModel.disabled = busy;
   labModel.disabled = busy;
-  ui.btnSandboxRun.disabled = !sandboxInput || busy;
-  ui.btnSandboxRun.textContent = sandboxBusy ? "Processing…" :
+  ui.btnSandboxRun.disabled = sandboxBusy ? fileCancelled : !sandboxInput || busy;
+  ui.btnSandboxRun.textContent = sandboxBusy ? (fileCancelled ? "Cancelling…" : "Cancel") :
     (labModel.value === loaded || cachedMap.has(labModel.value)) ? "Process file" : "Download model & process";
   ui.btnTseGrab.disabled = !currentState?.capturing || sandboxBusy;
   ui.tseModeBtns.forEach(btn => { btn.disabled = sandboxBusy; });
@@ -784,38 +785,115 @@ async function activateModel(modelId, forFile = false) {
   }
 }
 
-// --- Local Audio Sandbox Helpers ---
-async function decodeAudioFile(file, maxSeconds = 90) {
+// --- Local file helpers ---
+const MAX_FILE_SECONDS = 600; // about 700 MB of memory for a stereo song with both stems
+const MAX_DECODE_SECONDS = 1800;
+const SEGMENT_SECONDS = 5; // short enough for steady progress and a quick Cancel
+
+function clock(seconds) {
+  const s = Math.floor(seconds);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+/** Length from the file header, or NaN when Chrome cannot tell without decoding. */
+function readDuration(file) {
+  return new Promise((resolve) => {
+    const probe = new Audio();
+    const url = URL.createObjectURL(file);
+    const done = (value) => {
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    probe.preload = "metadata";
+    probe.onloadedmetadata = () => done(probe.duration);
+    probe.onerror = () => done(NaN);
+    probe.src = url;
+  });
+}
+
+async function decodeAudioFile(file, maxSeconds) {
   const arr = await file.arrayBuffer();
   const ctx = new AudioContext();
   try {
     const decoded = await ctx.decodeAudioData(arr);
-    const sr = decoded.sampleRate;
-    const maxLen = Math.min(decoded.length, Math.round(maxSeconds * sr));
-    const left = new Float32Array(decoded.getChannelData(0).subarray(0, maxLen));
-    const right =
-      decoded.numberOfChannels > 1
-        ? new Float32Array(decoded.getChannelData(1).subarray(0, maxLen))
-        : new Float32Array(left);
+    const { sampleRate, numberOfChannels: channels } = decoded;
+    const length = Math.min(decoded.length, Math.round(maxSeconds * sampleRate));
+    const truncated = decoded.length > length;
+    let buffer = decoded;
+    if (truncated || channels > 2) {
+      buffer = new AudioBuffer({ length, numberOfChannels: Math.min(2, channels), sampleRate });
+      for (let c = 0; c < buffer.numberOfChannels; c++) {
+        buffer.copyToChannel(decoded.getChannelData(c).subarray(0, length), c);
+      }
+    }
+    const left = buffer.getChannelData(0);
     return {
       name: file.name,
-      sampleRate: sr,
-      channels: decoded.numberOfChannels,
-      duration: +(maxLen / sr).toFixed(2),
-      truncated: decoded.length > maxLen,
+      sampleRate,
+      channels,
+      duration: +(length / sampleRate).toFixed(2),
+      truncated,
+      buffer,
       left,
-      right,
+      right: buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left,
     };
   } finally {
     await ctx.close().catch(() => {});
   }
 }
 
+// Chrome limits each message to 64 MiB, so the file goes out in short segments.
+// The model keeps its state between them, so the joins are seamless. Returns null when cancelled.
+async function processFile(input, onProgress) {
+  const call = async (payload) => {
+    const resp = await offscreenRpc(payload);
+    if (!resp?.ok) throw new Error(resp?.error || "Processing failed");
+    return resp.data;
+  };
+  const left = input.buffer.getChannelData(0);
+  const right = input.buffer.numberOfChannels > 1 ? input.buffer.getChannelData(1) : null;
+  const info = await call({ type: "file_begin", sampleRate: input.sampleRate });
+  const stereo = info.kind === "sep";
+  const options = {
+    length: Math.round((left.length * info.sampleRate) / input.sampleRate),
+    numberOfChannels: stereo ? 2 : 1,
+    sampleRate: info.sampleRate,
+  };
+  const a = new AudioBuffer(options);
+  const b = new AudioBuffer(options);
+  const segment = Math.round(SEGMENT_SECONDS * input.sampleRate);
+  let written = 0;
+  let stats = null;
+  for (let from = 0; from < left.length; from += segment) {
+    if (fileCancelled) {
+      await call({ type: "file_cancel" });
+      return null;
+    }
+    const to = Math.min(left.length, from + segment);
+    stats = await call({
+      type: "file_push",
+      left_b64: packPcm16Base64(left.subarray(from, to)),
+      right_b64: right && packPcm16Base64(right.subarray(from, to)),
+      last: to === left.length,
+    });
+    const aL = unpackPcm16Base64(stats.aL_b64);
+    a.copyToChannel(aL, 0, written);
+    b.copyToChannel(unpackPcm16Base64(stats.bL_b64), 0, written);
+    if (stereo) {
+      a.copyToChannel(unpackPcm16Base64(stats.aR_b64), 1, written);
+      b.copyToChannel(unpackPcm16Base64(stats.bR_b64), 1, written);
+    }
+    written += aL.length;
+    onProgress(to / input.sampleRate);
+  }
+  return { ...info, a, b, stepMs: stats.stepMs, maxComplementErr: stats.maxComplementErr };
+}
+
 function updatePosition(seconds) {
   sandboxPosition = seconds;
   ui.sandboxProgFill.value = seconds;
   paintRange(ui.sandboxProgFill);
-  ui.sandboxTime.textContent = seconds.toFixed(1) + "s";
+  ui.sandboxTime.textContent = clock(seconds);
 }
 
 function stopSandboxPlayback(reset = true) {
@@ -891,20 +969,10 @@ async function startSandboxPlayback() {
   if (sandboxAudioCtx.state === "suspended") await sandboxAudioCtx.resume();
 
   if (revision !== sandboxRevision || currentMode !== "sandbox") return;
-  const len = sandboxResult.aL.length;
-  const sr = sandboxResult.sampleRate;
-  const bufA = sandboxAudioCtx.createBuffer(2, len, sr);
-  bufA.getChannelData(0).set(sandboxResult.aL);
-  bufA.getChannelData(1).set(sandboxResult.aR);
-
-  const bufB = sandboxAudioCtx.createBuffer(2, len, sr);
-  bufB.getChannelData(0).set(sandboxResult.bL);
-  bufB.getChannelData(1).set(sandboxResult.bR);
-
   sandboxSrcA = sandboxAudioCtx.createBufferSource();
   sandboxSrcB = sandboxAudioCtx.createBufferSource();
-  sandboxSrcA.buffer = bufA;
-  sandboxSrcB.buffer = bufB;
+  sandboxSrcA.buffer = sandboxResult.a;
+  sandboxSrcB.buffer = sandboxResult.b;
 
   sandboxGainA = sandboxAudioCtx.createGain();
   sandboxGainB = sandboxAudioCtx.createGain();
@@ -913,7 +981,7 @@ async function startSandboxPlayback() {
 
   updateSandboxGains(true);
 
-  const dur = len / sr;
+  const dur = sandboxResult.a.duration;
   const offset = sandboxPosition < dur ? sandboxPosition : 0;
   const when = sandboxAudioCtx.currentTime;
   sandboxPlayStart = when - offset;
@@ -957,7 +1025,7 @@ function renderSandboxControls() {
   const isSep = sandboxResult.kind === "sep";
   drawFileWave();
   $("lab-mixer").hidden = !isSep;
-  ui.sandboxProgFill.max = String(sandboxResult.aL.length / sandboxResult.sampleRate);
+  ui.sandboxProgFill.max = String(sandboxResult.a.duration);
   if (sandboxResult.kind === "preview") {
     ui.sandboxAbBtns.replaceChildren();
     ui.sandboxExportBtns.replaceChildren();
@@ -1243,7 +1311,9 @@ function drawFileWave() {
   const {width, height} = canvas;
   ctx.clearRect(0, 0, width, height);
   const raw = sandboxListenMode === "original";
-  const { aL, bL, kind } = sandboxResult;
+  const { a: bufA, b: bufB, kind } = sandboxResult;
+  const aL = bufA.getChannelData(0);
+  const bL = bufB.getChannelData(0);
   const levels = new Float32Array(width / 6);
   let a = raw ? 0 : 1, b = raw ? 1 : 0;
   if (kind === "sep") {
@@ -1251,9 +1321,11 @@ function drawFileWave() {
     b = sandboxListenMode === "mix" ? Number(labMusic.value)/100 : Number(sandboxListenMode !== "acapella");
   }
   let peak = .01;
+  // Sample long files sparsely. The mixer redraws this on every slider move.
+  const stride = Math.max(1, Math.floor(aL.length / levels.length / 2000));
   for (let i=0; i<levels.length; i++) {
     const end = Math.floor((i+1)*aL.length/levels.length);
-    for (let j=Math.floor(i*aL.length/levels.length); j<end; j++) {
+    for (let j=Math.floor(i*aL.length/levels.length); j<end; j+=stride) {
       levels[i] = Math.max(levels[i], Math.abs(a*aL[j]+b*bL[j]));
     }
     peak = Math.max(peak, levels[i]);
@@ -1267,9 +1339,9 @@ function drawFileWave() {
 
 function previewInput() {
   if (!sandboxInput) return;
-  const { left, right, sampleRate } = sandboxInput;
+  const { buffer, sampleRate } = sandboxInput;
   sandboxListenMode = "original";
-  sandboxResult = {kind:"preview", sampleRate, aL:left, aR:right, bL:left, bR:right};
+  sandboxResult = {kind:"preview", sampleRate, a:buffer, b:buffer};
   renderSandboxControls();
 }
 
@@ -1295,12 +1367,20 @@ async function handleSandboxFile(file) {
   ui.sandboxStatus.classList.remove("hidden");
   ui.sandboxStatus.textContent = "Opening audio…";
   try {
-    const dec = await decodeAudioFile(file, 60);
+    const seconds = await readDuration(file);
+    if (revision !== decodeRevision) return;
+    if (seconds > MAX_DECODE_SECONDS) {
+      ui.sandboxFileName.textContent = "Choose another file";
+      ui.sandboxFileMeta.textContent = "WAV, MP3 or FLAC";
+      ui.sandboxStatus.textContent = `That recording is ${Math.round(seconds / 60)} min long. Choose one under ${MAX_DECODE_SECONDS / 60} min, or use the harmochrono command line for longer files.`;
+      return;
+    }
+    const dec = await decodeAudioFile(file, MAX_FILE_SECONDS);
     if (revision !== decodeRevision) return;
     sandboxInput = dec;
     previewInput();
     ui.sandboxFileName.textContent = dec.name;
-    ui.sandboxFileMeta.textContent = `${dec.duration}s · ${dec.sampleRate / 1000} kHz · ${dec.channels}ch${dec.truncated ? " (first 60s)" : ""}`;
+    ui.sandboxFileMeta.textContent = `${clock(dec.duration)} · ${dec.sampleRate / 1000} kHz · ${dec.channels}ch${dec.truncated ? ` (first ${MAX_FILE_SECONDS / 60} min)` : ""}`;
     ui.sandboxStatus.textContent = "";
   } catch {
     if (revision !== decodeRevision) return;
@@ -1336,7 +1416,12 @@ ui.fileSandbox.addEventListener("change", () => {
 });
 
 ui.btnSandboxRun.addEventListener("click", async () => {
-  if (!sandboxInput || sandboxBusy) return;
+  if (sandboxBusy) {
+    fileCancelled = true;
+    renderCacheBadges();
+    return;
+  }
+  if (!sandboxInput) return;
   const id = labModel.value;
   if (currentState?.capturing && currentState.modelLoaded?.id !== id) {
     showAlert("Stop capture before switching models for a file, or choose the active tab model.");
@@ -1347,6 +1432,7 @@ ui.btnSandboxRun.addEventListener("click", async () => {
     return;
   }
   sandboxBusy = true;
+  fileCancelled = false;
   showAlert("");
   invalidateFileResult();
   renderCacheBadges();
@@ -1357,34 +1443,22 @@ ui.btnSandboxRun.addEventListener("click", async () => {
       ui.sandboxStatus.textContent = "Model unavailable. Check Settings and retry.";
       return;
     }
-    ui.sandboxStatus.textContent = "Processing on this device…";
-    const resp = await offscreenRpc({
-      type: "process_local_sandbox",
-      sampleRate: sandboxInput.sampleRate,
-      left_b64: packPcm16Base64(sandboxInput.left),
-      right_b64: packPcm16Base64(sandboxInput.right),
-    });
-    if (!resp?.ok) throw new Error(resp?.error || "Sandbox processing failed");
-    const d = resp.data;
-    if (d.modelId !== id) throw Error("The active model changed. Process the file again.");
-    sandboxResult = {
-      kind: d.kind,
-      modelId: d.modelId,
-      provider: d.provider,
-      precision: d.precision,
-      sampleRate: d.sampleRate,
-      totalMs: d.totalMs,
-      audioSec: d.audioSec,
-      rtf: d.rtf,
-      maxComplementErr: d.maxComplementErr,
-      aL: unpackPcm16Base64(d.aL_b64),
-      aR: unpackPcm16Base64(d.aR_b64),
-      bL: unpackPcm16Base64(d.bL_b64),
-      bR: unpackPcm16Base64(d.bR_b64),
+    const total = clock(sandboxInput.duration);
+    const showProgress = (seconds) => {
+      ui.sandboxStatus.textContent = `Processed ${clock(seconds)} of ${total}`;
     };
+    showProgress(0);
+    const d = fileCancelled ? null : await processFile(sandboxInput, showProgress);
+    if (!d) {
+      ui.sandboxStatus.textContent = "Cancelled.";
+      return;
+    }
+    if (d.modelId !== id) throw Error("The active model changed. Process the file again.");
+    sandboxResult = { kind: d.kind, modelId: d.modelId, sampleRate: d.sampleRate, a: d.a, b: d.b };
     sandboxListenMode = d.kind === "sep" ? "karaoke" : "clean";
+    const seconds = d.stepMs / 1000;
     const compNote = d.kind === "sep" ? ` · compErr ${d.maxComplementErr.toExponential(1)}` : "";
-    ui.sandboxStatus.textContent = `Done: ${d.audioSec}s in ${(d.totalMs / 1000).toFixed(2)}s · RTF ${d.rtf}x (${d.provider.toUpperCase()} ${d.precision.toUpperCase()}${compNote})`;
+    ui.sandboxStatus.textContent = `Done: ${clock(d.a.duration)} in ${seconds.toFixed(1)}s · RTF ${(seconds / d.a.duration).toFixed(3)}x (${d.provider.toUpperCase()} ${d.precision.toUpperCase()}${compNote})`;
     renderSandboxControls();
   } catch (err) {
     ui.sandboxStatus.textContent = `Error: ${err.message || err}`;
@@ -1431,24 +1505,26 @@ ui.sandboxExportBtns.addEventListener("click", (e) => {
   if (!btn || !sandboxResult || sandboxResult.kind === "preview" || !sandboxInput) return;
   const stem = sandboxInput.name.replace(/\.[^.]+$/, "");
   const exp = btn.dataset.sbExp;
-  const sr = sandboxResult.sampleRate;
-  if (exp === "clean") {
-    downloadWavFile(sandboxResult.aL, sandboxResult.aR, sr, `${stem}_harmochrono_clean.wav`);
-  } else if (exp === "vocals") {
-    downloadWavFile(sandboxResult.aL, sandboxResult.aR, sr, `${stem}_vocals.wav`);
-  } else if (exp === "accomp") {
-    downloadWavFile(sandboxResult.bL, sandboxResult.bR, sr, `${stem}_accompaniment.wav`);
-  } else if (exp === "mix") {
+  const { a, b, sampleRate } = sandboxResult;
+  const save = (buffer, suffix) => {
+    const left = buffer.getChannelData(0);
+    const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
+    downloadWavFile(left, right, sampleRate, `${stem}_${suffix}.wav`);
+  };
+  if (exp === "clean") save(a, "harmochrono_clean");
+  else if (exp === "vocals") save(a, "vocals");
+  else if (exp === "accomp") save(b, "accompaniment");
+  else if (exp === "mix") {
     const vg = Number(labVocals.value) / 100;
     const mg = Number(labMusic.value) / 100;
-    const n = sandboxResult.aL.length;
-    const mL = new Float32Array(n);
-    const mR = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      mL[i] = Math.max(-0.995, Math.min(0.995, vg * sandboxResult.aL[i] + mg * sandboxResult.bL[i]));
-      mR[i] = Math.max(-0.995, Math.min(0.995, vg * sandboxResult.aR[i] + mg * sandboxResult.bR[i]));
+    const mix = new AudioBuffer({ length: a.length, numberOfChannels: 2, sampleRate });
+    for (let c = 0; c < 2; c++) {
+      const voc = a.getChannelData(c);
+      const acc = b.getChannelData(c);
+      const out = mix.getChannelData(c);
+      for (let i = 0; i < out.length; i++) out[i] = Math.max(-0.995, Math.min(0.995, vg * voc[i] + mg * acc[i]));
     }
-    downloadWavFile(mL, mR, sr, `${stem}_harmochrono_mix.wav`);
+    save(mix, "harmochrono_mix");
   }
 });
 

@@ -8,7 +8,7 @@
  *     Offscreen `AUDIO_PLAYBACK` 30-second silence teardown during paused videos
  *   - Dedicated Inference Worker (`workers/inference_worker.js`) bridged directly to AudioWorklet via MessageChannel
  *   - Volatile RAM-only 5-second A/B Replay playback + Voice Lock 3s Enrollment QA & Audition
- *   - Exact offline Local File Sandbox runner (strictly for user-selected local files)
+ *   - Local file jobs, received in segments (strictly for user-selected local files)
  *   - Automatic Fail-Safe Passthrough + sleep/resume AudioContext recovery
  */
 
@@ -32,6 +32,11 @@ let replaySource = null;
 let keepaliveOsc = null;
 let keepaliveGain = null;
 let keepaliveTimer = null;
+
+// One local file at a time, sent by the side panel in segments. Live audio is bypassed until it ends.
+// If the side panel closes mid-file no more segments arrive, so the job ends after FILE_IDLE_MS.
+const FILE_IDLE_MS = 20000;
+let fileJob = null; // { timer, ctx }
 
 // Volatile RAM-only Voice Lock enrollment clip (never persisted to disk/storage; zeroed on clear/stop)
 let volatileEnrollClip = null; // { left: Float32Array, right: Float32Array, sampleRate: number, source: string }
@@ -383,8 +388,37 @@ function pushWorkletParams(extra = {}) {
     musicGain: engineState.musicGain,
     compareOriginal: engineState.compareOriginal,
     replayPaused: engineState.replaying !== null,
+    sandboxBusy: fileJob !== null,
     ...extra,
   });
+}
+
+function beginFileJob() {
+  endFileJob();
+  fileJob = { timer: null, ctx: null };
+  // A silent file job can outlast Chrome's 30 second limit for offscreen documents that play no audio.
+  if (!audioCtx) {
+    fileJob.ctx = new AudioContext();
+    startKeepalive(fileJob.ctx);
+  }
+  pushWorkletParams();
+}
+
+function endFileJob() {
+  if (!fileJob) return;
+  const { timer, ctx } = fileJob;
+  fileJob = null;
+  clearTimeout(timer);
+  if (ctx) {
+    if (!engineState.capturing) stopKeepalive();
+    ctx.close().catch(() => {});
+  }
+  pushWorkletParams();
+}
+
+function abandonFileJob() {
+  endFileJob();
+  if (worker) workerRpc({ type: "file_cancel" }).catch(() => {});
 }
 
 async function loadModelInEngine(modelId) {
@@ -746,50 +780,55 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           break;
         }
 
-        // --- Local Audio Sandbox Tester (User's Local Files ONLY) ---
-        case "process_local_sandbox": {
-          if (!engineState.modelLoaded) {
-            throw new Error("Load a Voice Clean or Music Sep model first to test a local file.");
-          }
-          const leftArr = msg.left_b64 ? unpackPcm16Base64(msg.left_b64) : new Float32Array(msg.left || []);
-          const rightArr = msg.right_b64
-            ? unpackPcm16Base64(msg.right_b64)
-            : msg.right
-              ? new Float32Array(msg.right)
-              : new Float32Array(leftArr);
-          pushWorkletParams({ sandboxBusy: true });
+        // --- Local files chosen by the user, one segment per message ---
+        case "file_begin": {
+          if (!engineState.modelLoaded) throw new Error("Load a model before processing a file.");
+          beginFileJob();
           try {
+            const data = await workerRpc({ type: "file_begin", sampleRate: msg.sampleRate });
+            fileJob.timer = setTimeout(abandonFileJob, FILE_IDLE_MS);
+            sendResponse({ ok: true, data });
+          } catch (err) {
+            endFileJob();
+            throw err;
+          }
+          break;
+        }
+
+        case "file_push": {
+          if (!fileJob) throw new Error("Processing was interrupted. Process the file again.");
+          const job = fileJob;
+          clearTimeout(job.timer);
+          try {
+            const left = unpackPcm16Base64(msg.left_b64);
+            const right = msg.right_b64 ? unpackPcm16Base64(msg.right_b64) : null;
             const out = await workerRpc(
-              {
-                type: "process_offline_buffer",
-                left: leftArr,
-                right: rightArr,
-                sampleRate: msg.sampleRate || 48000,
-              },
-              [leftArr.buffer, rightArr.buffer]
+              { type: "file_push", left, right, last: msg.last },
+              right ? [left.buffer, right.buffer] : [left.buffer]
             );
+            if (msg.last) endFileJob();
+            else if (fileJob === job) job.timer = setTimeout(abandonFileJob, FILE_IDLE_MS);
             sendResponse({
               ok: true,
               data: {
-                kind: out.kind,
-                modelId: out.modelId,
-                provider: out.provider,
-                precision: out.precision,
-                sampleRate: out.sampleRate,
-                length: out.aL.length,
-                totalMs: out.totalMs,
-                audioSec: out.audioSec,
-                rtf: out.rtf,
+                stepMs: out.stepMs,
                 maxComplementErr: out.maxComplementErr,
                 aL_b64: packPcm16Base64(out.aL),
-                aR_b64: packPcm16Base64(out.aR),
+                aR_b64: out.aR === out.aL ? null : packPcm16Base64(out.aR),
                 bL_b64: packPcm16Base64(out.bL),
-                bR_b64: packPcm16Base64(out.bR),
+                bR_b64: out.bR === out.bL ? null : packPcm16Base64(out.bR),
               },
             });
-          } finally {
-            pushWorkletParams({ sandboxBusy: false });
+          } catch (err) {
+            if (fileJob === job) endFileJob();
+            throw err;
           }
+          break;
+        }
+
+        case "file_cancel": {
+          if (fileJob) abandonFileJob();
+          sendResponse({ ok: true });
           break;
         }
 

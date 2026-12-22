@@ -23,7 +23,7 @@
 
 ## HarmoChrono Studio
 
-Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** ([extension docs & build from source](chrome_extension/README.md)) to process any playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. The browser demo and unpacked extension from this checkout download [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/56cf885996d29225df2b32ec8c1c0933cf729915) on demand and run them locally with WebGPU or WebAssembly. The existing Chrome Web Store package still pins the earlier Voice Lock weights.
+Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih)** ([extension docs & build from source](chrome_extension/README.md)) to process any playing tab, or open the [browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) to hear **20 examples** and process your own files. Audio stays on your device. The browser demo and unpacked extension from this checkout download [v1.2 model weights](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/56cf885996d29225df2b32ec8c1c0933cf729915) on demand and run them locally with WebGPU or WebAssembly. The Chrome Web Store still serves Studio 1.1.0, which uses the earlier Voice Lock weights and processes the first 60 seconds of a file.
 
 | Tool | What you can do | Audio |
 |---|---|---|
@@ -31,7 +31,7 @@ Install **[HarmoChrono Studio on the Chrome Web Store](https://chromewebstore.go
 | **Music Splitter** | Solo the vocals, play the backing track, or adjust both levels for karaoke. | 48 kHz stereo |
 | **Voice Lock** | Give Studio a short voice sample to keep or mute that speaker during overlapping speech. | 16 kHz mono |
 
-In Chrome, use **Hold to hear original** for an instant comparison or replay the last five seconds. In **Files**, compare tracks and export WAVs. The browser demo also supports microphone recordings.
+In Chrome, use **Hold to hear original** for an instant comparison or replay the last five seconds. In **Files**, process a song or recording of up to 10 minutes, compare tracks and export WAVs. The browser demo also supports microphone recordings.
 
 ## Python quick start
 

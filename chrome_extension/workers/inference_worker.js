@@ -7,7 +7,7 @@
  *
  * Communicates directly with `AudioWorkletProcessor` over a dedicated `MessagePort`
  * so real-time audio blocks NEVER hop through the UI thread or Service Worker.
- * Also supports exact offline local-file sandbox processing using the loaded engine.
+ * Local files run through the same loaded model, one segment per message (see audio/offline_pass.js).
  */
 
 import * as ort from "../vendor/ort/ort.webgpu.bundle.min.mjs";
@@ -21,6 +21,7 @@ import {
   normalizeModeSign,
   getTsadDisplayLabel,
 } from "../audio/tse_web.js";
+import { OfflinePass } from "../audio/offline_pass.js";
 import { StatefulResampler } from "../audio/resampler.js";
 import { getCachedModel } from "../models/model_manager.js";
 import { isCurrentWeight } from "../models/model_registry.js";
@@ -60,9 +61,12 @@ let liveJob = Promise.resolve();
 let controlTail = Promise.resolve();
 let controlsPending = 0;
 const voiceControls = new Set(["encode_tse_clip", "set_tse_voiceprint", "set_tse_mode", "clear_tse_voiceprint"]);
-const exclusiveControls = new Set([
-  "reset", "unload", "load_model", "process_offline_buffer", "micro_bench",
-]);
+const fileControls = new Set(["file_begin", "file_push", "file_cancel"]);
+const exclusiveControls = new Set(["reset", "unload", "load_model", "micro_bench", ...fileControls]);
+
+// The local file being processed. It shares the recurrent state of the loaded model with live audio,
+// so live blocks are ignored while it is set, and any other control message ends it.
+let filePass = null;
 
 // Rolling telemetry (last 30 blocks)
 const recentMs = [];
@@ -355,145 +359,6 @@ async function runMicroBenchmark(nBlocks = 14) {
   };
 }
 
-function resampleFullBuffer(src, srcRate, dstRate) {
-  if (srcRate === dstRate) return new Float32Array(src);
-  const r = new StatefulResampler(srcRate, dstRate);
-  const padTail = new Float32Array(r.halfTaps * 2);
-  const a = new Float32Array(r.process(src));
-  const b = new Float32Array(r.process(padTail));
-  const expected = Math.round((src.length * dstRate) / srcRate);
-  const combined = new Float32Array(a.length + b.length);
-  combined.set(a, 0);
-  combined.set(b, a.length);
-  // StatefulResampler has halfTaps input-domain group delay -> trim leading group delay for exact alignment
-  const delayOut = Math.min(Math.max(0, Math.round((r.halfTaps * dstRate) / srcRate)), combined.length);
-  const out = new Float32Array(expected);
-  const copyLen = Math.min(expected, Math.max(0, combined.length - delayOut));
-  if (copyLen > 0) out.set(combined.subarray(delayOut, delayOut + copyLen), 0);
-  return out;
-}
-
-/**
- * Process a complete local user file buffer through the exact loaded HarmoChrono engine.
- * Returns exact delay-aligned stereo outputs (`aL, aR` = clean/vocals, `bL, bR` = original/accompaniment).
- */
-async function processOfflineBuffer({ left, right, sampleRate }) {
-  if (!activeStream || !activeSpec) {
-    throw new Error("Load a Voice Clean or Music Sep model first before processing a local file.");
-  }
-  try {
-    activeStream.reset();
-
-    const modelRate = activeSpec.sampleRate;
-    const B = activeSpec.blockFrames;
-    const H = activeSpec.hop;
-    const N_FFT = activeSpec.nFft;
-    const padLeft = N_FFT - H;
-    const lookahead = activeSpec.lookaheadFrames;
-    const waveformDelay = padLeft + lookahead * H;
-    const flushFrames = Math.ceil(padLeft / H) + lookahead + 2;
-
-    const inL = resampleFullBuffer(left, sampleRate, modelRate);
-    const inR = resampleFullBuffer(right || left, sampleRate, modelRate);
-    const origLenModel = Math.min(inL.length, inR.length);
-    const audioSec = origLenModel / modelRate;
-
-    const minFrames = Math.ceil(origLenModel / H) + flushFrames;
-    const nBlocks = Math.ceil(minFrames / B);
-    const totalSamples = nBlocks * B * H;
-
-    const padL = new Float32Array(totalSamples);
-    const padR = new Float32Array(totalSamples);
-    padL.set(inL.subarray(0, origLenModel));
-    padR.set(inR.subarray(0, origLenModel));
-
-    const allAL = new Float32Array(totalSamples);
-    const allAR = new Float32Array(totalSamples);
-    const allBL = new Float32Array(totalSamples);
-    const allBR = new Float32Array(totalSamples);
-    let maxComplementErr = 0.0;
-
-    const t0 = performance.now();
-    const isBlk = activeStream.isBlockStateCarry;
-    const stepSize = B * H;
-
-    if (activeSpec.kind === "se" || activeSpec.kind === "tse") {
-      const monoIn = new Float32Array(totalSamples);
-      for (let i = 0; i < origLenModel; i++) monoIn[i] = 0.5 * (padL[i] + padR[i]);
-
-      for (let b = 0; b < nBlocks; b++) {
-        const off = b * stepSize;
-        const chunk = monoIn.subarray(off, off + stepSize);
-        let yProc;
-        if (activeSpec.kind === "tse") {
-          const r = isBlk ? await activeStream.stepBlock(chunk) : await activeStream.step10ms(chunk);
-          yProc = r.audio;
-        } else {
-          yProc = isBlk ? await activeStream.stepBlock(chunk) : await activeStream.step10ms(chunk);
-        }
-        const yOrig = isBlk ? activeStream._rawAlignedBlock : activeStream._rawAligned;
-        allAL.set(yProc, off);
-        allAR.set(yProc, off);
-        allBL.set(yOrig, off);
-        allBR.set(yOrig, off);
-      }
-    } else {
-      for (let b = 0; b < nBlocks; b++) {
-        const off = b * stepSize;
-        const chunkL = padL.subarray(off, off + stepSize);
-        const chunkR = padR.subarray(off, off + stepSize);
-        const r = isBlk
-          ? await activeStream.stepBlock(chunkL, chunkR)
-          : await activeStream.step10ms(chunkL, chunkR);
-        allAL.set(r.vocL, off);
-        allAR.set(r.vocR, off);
-        allBL.set(r.accL, off);
-        allBR.set(r.accR, off);
-
-        // Verify exact `voc + acc == raw` complement identity on emitted frames
-        for (let f = 0; f < B; f++) {
-          if (isBlk && !activeStream._emitFlags[f]) continue;
-          const fOff = f * H;
-          for (let i = 0; i < H; i++) {
-            const rawL = activeStream._rawMAlignedBlock[fOff + i] + activeStream._rawSAlignedBlock[fOff + i];
-            const rawR = activeStream._rawMAlignedBlock[fOff + i] - activeStream._rawSAlignedBlock[fOff + i];
-            const eL = Math.abs(r.vocL[fOff + i] + r.accL[fOff + i] - rawL);
-            const eR = Math.abs(r.vocR[fOff + i] + r.accR[fOff + i] - rawR);
-            if (eL > maxComplementErr) maxComplementErr = eL;
-            if (eR > maxComplementErr) maxComplementErr = eR;
-          }
-        }
-      }
-    }
-    const totalMs = performance.now() - t0;
-
-    const endIdx = Math.min(totalSamples, waveformDelay + origLenModel);
-    const outAL = allAL.slice(waveformDelay, endIdx);
-    const outAR = allAR.slice(waveformDelay, endIdx);
-    const outBL = allBL.slice(waveformDelay, endIdx);
-    const outBR = allBR.slice(waveformDelay, endIdx);
-
-    const rtf = (totalMs / 1000.0) / Math.max(audioSec, 1e-6);
-    return {
-      kind: activeSpec.kind,
-      modelId: activeSpec.id,
-      provider: activeSpec.provider,
-      precision: activeSpec.precision,
-      sampleRate: modelRate,
-      aL: outAL,
-      aR: outAR,
-      bL: outBL,
-      bR: outBR,
-      totalMs: +totalMs.toFixed(1),
-      audioSec: +audioSec.toFixed(2),
-      rtf: +rtf.toFixed(3),
-      maxComplementErr,
-    };
-  } finally {
-    activeStream.reset();
-  }
-}
-
 async function processQueue() {
   if (processing || controlsPending) return;
   processing = true;
@@ -647,6 +512,7 @@ self.onmessage = (ev) => {
     try {
       await liveJob;
       stageFill = 0;
+      if (!fileControls.has(msg.type)) filePass = null;
       await handleCommand(msg);
     } finally {
       controlsPending--;
@@ -665,7 +531,7 @@ async function handleCommand(msg) {
         workletPort = msg.port;
         workletPort.onmessage = (e) => {
           const d = e.data;
-          if (!d || d.type !== "block_in" || controlsPending) return;
+          if (!d || d.type !== "block_in" || controlsPending || filePass) return;
           if (pendingQueue.length >= 2) { pendingQueue.shift(); droppedBlocks++; }
           pendingQueue.push(d);
           if (!processing) liveJob = processQueue();
@@ -691,14 +557,41 @@ async function handleCommand(msg) {
         break;
       }
 
-      case "process_offline_buffer": {
-        const out = await processOfflineBuffer(msg);
+      case "file_begin": {
+        if (!activeStream || !activeSpec) throw new Error("Load a model before processing a file.");
+        filePass = new OfflinePass(activeStream, activeSpec, msg.sampleRate);
+        const { kind, id: modelId, provider, precision, sampleRate } = activeSpec;
+        self.postMessage({ type: "reply", reqId, ok: true, data: { kind, modelId, provider, precision, sampleRate } });
+        break;
+      }
+
+      case "file_push": {
+        if (!filePass) throw new Error("Processing was interrupted. Process the file again.");
+        const pass = filePass;
+        let out;
+        try {
+          out = await pass.push(msg.left, msg.right || msg.left, msg.last);
+        } catch (err) {
+          filePass = null;
+          activeStream.reset();
+          throw err;
+        }
+        if (msg.last) {
+          filePass = null;
+          activeStream.reset();
+        }
         self.postMessage(
-          { type: "reply", reqId, ok: true, data: out },
-          [out.aL.buffer, out.aR.buffer, out.bL.buffer, out.bR.buffer]
+          { type: "reply", reqId, ok: true, data: { ...out, stepMs: pass.stepMs, maxComplementErr: pass.maxComplementErr } },
+          [...new Set([out.aL.buffer, out.aR.buffer, out.bL.buffer, out.bR.buffer])]
         );
         break;
       }
+
+      case "file_cancel":
+        filePass = null;
+        if (activeStream) activeStream.reset();
+        self.postMessage({ type: "reply", reqId, ok: true });
+        break;
 
       case "encode_tse_clip": {
         const camRec = await getCachedModel("campp_192");

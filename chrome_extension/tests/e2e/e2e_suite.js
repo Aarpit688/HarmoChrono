@@ -478,6 +478,30 @@ async function runSuite() {
     };
   }
 
+  // Send a local file the way the side panel does: begin, then segments, the last one flagged.
+  async function runFile(left, right, sampleRate, segmentSeconds = 0.4) {
+    const info = await wClient.rpc({ type: "file_begin", sampleRate });
+    const segment = Math.round(segmentSeconds * sampleRate);
+    const parts = [];
+    for (let from = 0; from < left.length; from += segment) {
+      const to = Math.min(left.length, from + segment);
+      parts.push(await wClient.rpc({
+        type: "file_push", left: left.slice(from, to), right: right.slice(from, to), last: to === left.length,
+      }));
+    }
+    const out = {};
+    for (const key of ["aL", "aR", "bL", "bR"]) {
+      out[key] = new Float32Array(parts.reduce((n, p) => n + p[key].length, 0));
+      let at = 0;
+      for (const p of parts) {
+        out[key].set(p[key], at);
+        at += p[key].length;
+      }
+    }
+    const { stepMs, maxComplementErr } = parts[parts.length - 1];
+    return { ...out, maxComplementErr, rtf: +(stepMs / 1000 / (out.aL.length / info.sampleRate)).toFixed(3) };
+  }
+
   // 4. End-to-End Voice Clean (`se_base_16k_wgpu_b8_fp32.onnx`) + Offline Local Sandbox Pass
   await runCase("e2e_voice_clean_16k_b8", async () => {
     const { live } = await runRealtimeAudioPipeline({
@@ -489,10 +513,7 @@ async function runSuite() {
     // Offline Local Sandbox pass (44.1 kHz input -> 16 kHz model -> finite non-zero clean output)
     const testL = makeSynthSpeechLike(1.2, 44100, { amp: 0.3, noiseAmp: 0.04 });
     const testR = new Float32Array(testL);
-    const off = await wClient.rpc(
-      { type: "process_offline_buffer", left: testL, right: testR, sampleRate: 44100 },
-      [testL.buffer, testR.buffer]
-    );
+    const off = await runFile(testL, testR, 44100);
     assert(off.aL.length > 16000 && isAllFinite(off.aL), "Offline Voice Clean output invalid");
     const offRms = rmsOf(off.aL);
     assert(offRms > 0.005, `Offline Voice Clean output silent (rms=${offRms})`);
@@ -543,10 +564,11 @@ async function runSuite() {
     }
     const copyL = new Float32Array(rawL);
     const copyR = new Float32Array(rawR);
-    const off = await wClient.rpc(
-      { type: "process_offline_buffer", left: copyL, right: copyR, sampleRate: 48000 },
-      [copyL.buffer, copyR.buffer]
-    );
+    const off = await runFile(copyL, copyR, 48000);
+    const whole = await runFile(copyL, copyR, 48000, 10);
+    let segmentDiff = 0;
+    for (let i = 0; i < n; i++) segmentDiff = Math.max(segmentDiff, Math.abs(off.aL[i] - whole.aL[i]));
+    assert(segmentDiff < 1e-4, `Vocals depend on segment length: ${segmentDiff}`);
     assert(off.aL.length === n && isAllFinite(off.aL) && isAllFinite(off.bL), "Offline Sep output invalid");
     const vocRms = rmsOf(off.aL);
     const accRms = rmsOf(off.bL);
@@ -599,13 +621,9 @@ async function runSuite() {
     await wClient.rpc({ type: "set_tse_voiceprint", embedding: l2NormalizeEmbedding(emb), modeSign: 1.0 });
     const mixL = makeSynthSpeechLike(1.0, 16000, { amp: 0.28, noiseAmp: 0.02 });
     const mixR = new Float32Array(mixL);
-    const keepOut = await wClient.rpc(
-      { type: "process_offline_buffer", left: new Float32Array(mixL), right: new Float32Array(mixR), sampleRate: 16000 },
-    );
+    const keepOut = await runFile(mixL, mixR, 16000);
     await wClient.rpc({ type: "set_tse_mode", modeSign: -1.0 });
-    const muteOut = await wClient.rpc(
-      { type: "process_offline_buffer", left: new Float32Array(mixL), right: new Float32Array(mixR), sampleRate: 16000 },
-    );
+    const muteOut = await runFile(mixL, mixR, 16000);
     assert(isAllFinite(keepOut.aL) && isAllFinite(muteOut.aL), "TSE Keep/Mute non-finite");
     let diffSq = 0;
     for (let i = 0; i < keepOut.aL.length; i++) {
