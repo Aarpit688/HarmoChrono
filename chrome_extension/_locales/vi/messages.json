@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "HarmoChrono Studio: Tách lời bài hát & Lọc tiếng ồn",
+    "description": "Tên trong cửa hàng, tối đa 75 ký tự"
+  },
+  "extDescription": {
+    "message": "Tách lời, bỏ nhạc nền, lọc tiếng ồn hoặc chỉ giữ một giọng nói. Dùng cho mọi tab và file của bạn. Miễn phí, chạy ngay trên máy.",
+    "description": "Mô tả ngắn, tối đa 132 ký tự"
+  }
+}

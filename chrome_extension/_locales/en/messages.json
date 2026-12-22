@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "HarmoChrono Studio: Vocal Remover & Noise Remover",
+    "description": "Extension name in the store, 75 characters at most"
+  },
+  "extDescription": {
+    "message": "Remove vocals or background music, clean noisy audio, or keep one voice. Works in any tab and on your files. Free, on your device.",
+    "description": "Store summary, 132 characters at most"
+  }
+}

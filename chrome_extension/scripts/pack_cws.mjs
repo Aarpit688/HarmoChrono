@@ -18,6 +18,7 @@ const DIST_DIR = path.join(EXT_ROOT, "dist");
 
 const INCLUDE_FILES = ["manifest.json", "PRIVACY.md", "ONNXRUNTIME-LICENSE.txt"];
 const INCLUDE_DIRS = [
+  "_locales",
   "background",
   "offscreen",
   "audio",

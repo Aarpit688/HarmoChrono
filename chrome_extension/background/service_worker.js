@@ -83,7 +83,7 @@ async function ensureOffscreenDocument() {
   }
   creatingOffscreen = chrome.offscreen.createDocument({
     url: OFFSCREEN_URL,
-    reasons: ["USER_MEDIA", "AUDIO_PLAYBACK"],
+    reasons: ["USER_MEDIA", "AUDIO_PLAYBACK", "WORKERS"],
     justification: "Real-time local WebGPU/WASM audio enhancement and stereo music separation for captured tab audio.",
   });
   try {

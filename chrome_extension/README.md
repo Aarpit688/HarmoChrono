@@ -1,4 +1,4 @@
-# HarmoChrono Studio v1.1.0 for Chrome
+# HarmoChrono Studio v1.2.0 for Chrome
 
 > Clean voices. Isolate speakers. Separate music. All in real time, right in your browser.
 
@@ -34,7 +34,7 @@ If you already have the packaged ZIP, extract it and use the extracted folder in
 4. Pin **HarmoChrono Studio** in the toolbar and click its icon to open the Side Panel.
 5. Play audio in a regular tab. Click the toolbar icon on that tab, then choose **Capture current tab** in Studio.
 6. Choose **Clean**, **Split** or **Lock** and download the selected model. Subsequent loads use the local cache. The switch in the console controls processing on the captured tab. **Stop capture** ends the session.
-7. In **Lock**, choose a speaker sample, listen back and select **Lock voice**. **Clean all** works without a voice sample. In **Files**, open your own audio to preview it, then choose a model and process up to 60 seconds locally. Only file results can be exported.
+7. In **Lock**, choose a speaker sample, listen back and select **Lock voice**. **Clean all** works without a voice sample. In **Files**, open your own audio to preview it, then choose a model and process up to 10 minutes locally. The button turns into **Cancel** while a file is running. Only file results can be exported.
 
 The gear opens Settings for model management, device recommendations and benchmarks. For unpacked development, run `node scripts/dev_model_server.mjs` and select **Settings → Development server → Sync All**. Individual models can also be imported in Settings. In `.bench_models/`, name custom files `<model-id>--<filename>` (for example `pro_48k_b8--model_wgpu_b8_fp32.onnx`). An unprefixed filename is only accepted if its digest matches the catalog entry.
 
@@ -80,11 +80,11 @@ Reopen Studio, load the same model and run **Settings → Device → Benchmark**
 
 ## Build and verify
 
-The packaging command uses `zip` and Python 3. The full browser suite also requires Chrome and local test weights under `.bench_models/`. The two timing and reset tests run without weights.
+The packaging command uses `zip` and Python 3. The full browser suite also requires Chrome and local test weights under `.bench_models/`. `npm test` needs neither.
 
 ```bash
-node tests/e2e/stream_reset.mjs    # Reset and unload during a pending stereo block
-node tests/e2e/worklet_timing.mjs  # CPU-only timing regression without model weights
-npm run test:e2e    # Automated real Chrome 144 E2E test (DSP + QA + IDB + Voice Clean + Stereo Sep + Side Panel UI)
-npm run pack:cws    # Build & policy-verify Chrome Web Store ZIP (dist/harmochrono-studio-v1.1.0.zip)
+npm test                 # Local file segments, stream reset and worklet timing in Node.js
+npm run test:e2e         # Automated real Chrome 144 E2E test (DSP + QA + IDB + Voice Clean + Stereo Sep + Side Panel UI)
+npm run test:extension   # Loads the unpacked extension and processes a long file. Downloads one model
+npm run pack:cws         # Build & policy-verify Chrome Web Store ZIP (dist/harmochrono-studio-v1.2.0.zip)
 ```
