@@ -44,6 +44,8 @@ metrics:
 
 # 🎙️ HarmoChrono v1.2 — Real-Time Voice Clean · Heavy SE · Music Sep · Voice Lock (ONNX / WebGPU / CPU)
 
+**Try it now:** [Chrome extension](https://chromewebstore.google.com/detail/harmochrono-studio/dilhgkbapjljgpadfolobihahlikcnih) for any tab and your own files · [Browser demo](https://huggingface.co/spaces/VoVanPhuc/HarmoChrono-WebGPU) · [Source code](https://github.com/vovanphuc/HarmoChrono)
+
 **HarmoChrono** is a unified family of compact, strictly causal streaming audio models (`11.5M–25.8M` params) built for **local CPU (`0` GPU)**, **browser WebGPU/WASM**, and real-time Voice AI pipelines (**LiveKit**, **Pipecat**, **WebRTC**).
 
 **New in `v1.2.0`** (all packaged inside this single repository with 100% backward compatibility for `v1.1` presets):
@@ -55,6 +57,19 @@ metrics:
 > **Licensing:** All source code, SDK, ONNX exporters, browser runtimes, and `speakers/campp_192.onnx` (`3D-Speaker`) are **Apache-2.0**. Pre-trained HarmoChrono weights are **CC-BY-NC-SA-4.0**. See [`WEIGHTS_LICENSE.md`](WEIGHTS_LICENSE.md).
 
 ---
+
+## Core ML on Apple devices
+
+All nine presets have FP32 packages for 10 ms calls. Five also support 80 ms blocks. Open the `coreml/` directory of your preset for downloads, checksums and validation results.
+
+| Task | Packages |
+|---|---|
+| Voice isolation | [`base`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/base/coreml), [`pro`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/pro/coreml), [`base_16k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/base_16k/coreml), [`pro_16k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/pro_16k/coreml) |
+| Speech enhancement | [`se_base_48k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/se_base_48k/coreml), [`se_pro_48k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/se_pro_48k/coreml) |
+| Music separation | [`sep_base_48k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/sep_base_48k/coreml), [`sep_pro_48k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/sep_pro_48k/coreml) |
+| Voice Lock | [`tse_16k`](https://huggingface.co/VoVanPhuc/HarmoChrono/tree/main/tse_16k/coreml) |
+
+The [Core ML guide](https://github.com/vovanphuc/HarmoChrono/tree/78f0a55abe4a978f9852655ccf8ed60d2ccdf4fa/integrations/coreml) covers native state handling and SDK examples. Voice Lock uses the separate CAM++ encoder for audio enrollment or accepts an existing speaker embedding.
 
 ## 🧭 Which Model Should I Pick?
 
