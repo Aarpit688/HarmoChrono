@@ -6,5 +6,293 @@
   "extDescription": {
     "message": "Remove vocals or background music, clean noisy audio, or keep one voice. Works in any tab and on your files. Free, on your device.",
     "description": "Store summary, 132 characters at most"
+  },
+  "privacyPill": {
+    "message": "Local",
+    "description": "Header badge showing that processing stays on the device"
+  },
+  "privacyPillTitle": {
+    "message": "All neural inference runs locally in Chrome via WebGPU/WASM. Zero bytes uploaded.",
+    "description": "Tooltip of the Local badge in the header"
+  },
+  "settings": {
+    "message": "Settings",
+    "description": "Tooltip and accessible name of the settings button"
+  },
+  "badgeReady": {
+    "message": "Ready to capture",
+    "description": "Status above the tab title before any tab is captured"
+  },
+  "badgeLive": {
+    "message": "Live · $TOOL$",
+    "description": "Status while a tab is captured and a tool is on",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "badgeLiveOriginal": {
+    "message": "Live · Original",
+    "description": "Status while a tab is captured and processing is off"
+  },
+  "badgeReplay": {
+    "message": "Replay · $SOURCE$",
+    "description": "Status while the last 5 seconds are replayed",
+    "placeholders": {
+      "source": {
+        "content": "$1",
+        "example": "Processed"
+      }
+    }
+  },
+  "tabAudio": {
+    "message": "Tab audio",
+    "description": "Title shown before a tab is captured"
+  },
+  "currentTab": {
+    "message": "Current tab",
+    "description": "Title shown when the captured tab has no title"
+  },
+  "powerSwitchLabel": {
+    "message": "Process tab audio",
+    "description": "Accessible name of the on/off switch"
+  },
+  "powerOn": {
+    "message": "ON",
+    "description": "Label on the on/off switch, short"
+  },
+  "powerOff": {
+    "message": "OFF",
+    "description": "Label on the on/off switch, short"
+  },
+  "powerLoad": {
+    "message": "LOAD",
+    "description": "Label on the on/off switch while a model loads, short"
+  },
+  "legendInput": {
+    "message": "Input",
+    "description": "Legend of the input waveform"
+  },
+  "legendOutput": {
+    "message": "Output",
+    "description": "Legend of the output waveform"
+  },
+  "waveCanvasLabel": {
+    "message": "Live input vs output audio envelope",
+    "description": "Accessible name of the waveform graph"
+  },
+  "meterIn": {
+    "message": "IN",
+    "description": "Label of the input level meter, short"
+  },
+  "meterOut": {
+    "message": "OUT",
+    "description": "Label of the output level meter, short"
+  },
+  "captureTab": {
+    "message": "Capture current tab",
+    "description": "Button that starts capturing the current tab"
+  },
+  "stopCapture": {
+    "message": "Stop capture",
+    "description": "Button that stops capturing the tab"
+  },
+  "tipCapture": {
+    "message": "Play audio in a tab, then capture it here.",
+    "description": "Hint before a tab is captured"
+  },
+  "tipFailSafe": {
+    "message": "Original audio restored. Check performance below.",
+    "description": "Hint after processing fell back to the original audio"
+  },
+  "tipLoadModel": {
+    "message": "Load a model below to start processing.",
+    "description": "Hint while a tab is captured but no model is loaded"
+  },
+  "tipSwitchOff": {
+    "message": "Switch off to hear the original tab.",
+    "description": "Hint while processing is on"
+  },
+  "tipSwitchOn": {
+    "message": "Switch on to use $TOOL$.",
+    "description": "Hint while a model is loaded but processing is off",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "tipNeedsVoice": {
+    "message": "Lock a voice sample or select Clean all to start.",
+    "description": "Hint when Voice Lock needs a voice sample first"
+  },
+  "gpuHelpLink": {
+    "message": "Using CPU? Check WebGPU on Ubuntu",
+    "description": "Link to the WebGPU help in Settings"
+  },
+  "modeTabsLabel": {
+    "message": "Audio tools",
+    "description": "Accessible name of the row of tool tabs"
+  },
+  "tabClean": {
+    "message": "Clean",
+    "description": "Tab for Voice Clean, short"
+  },
+  "tabSplit": {
+    "message": "Split",
+    "description": "Tab for Music Splitter, short"
+  },
+  "tabLock": {
+    "message": "Lock",
+    "description": "Tab for Voice Lock, short"
+  },
+  "tabFiles": {
+    "message": "Files",
+    "description": "Tab for processing local files, short"
+  },
+  "toolVoiceClean": {
+    "message": "Voice Clean",
+    "description": "Name of the noise removal tool"
+  },
+  "toolMusicSplitter": {
+    "message": "Music Splitter",
+    "description": "Name of the vocal and music separation tool"
+  },
+  "toolVoiceLock": {
+    "message": "Voice Lock",
+    "description": "Name of the tool that keeps or mutes one voice"
+  },
+  "toolAudio": {
+    "message": "Audio",
+    "description": "Shown in place of a tool name when no model is loaded"
+  },
+  "cleanIntro": {
+    "message": "Reduce background noise while keeping speech clear.",
+    "description": "Description of Voice Clean"
+  },
+  "modelLabel": {
+    "message": "Model",
+    "description": "Label of the model picker"
+  },
+  "cleanStrength": {
+    "message": "Clean strength",
+    "description": "Label of the Voice Clean strength slider"
+  },
+  "loadActivateModel": {
+    "message": "Load / Activate Model",
+    "description": "Model button before its state is known"
+  },
+  "checking": {
+    "message": "Checking...",
+    "description": "Model badge before its state is known"
+  },
+  "badgeLoaded": {
+    "message": "Loaded",
+    "description": "Model badge when the model is loaded"
+  },
+  "badgeOnDevice": {
+    "message": "On device",
+    "description": "Model badge when the model is downloaded but not loaded"
+  },
+  "badgeDownloadSize": {
+    "message": "≈ $SIZE$ MB",
+    "description": "Model badge with the download size in megabytes",
+    "placeholders": {
+      "size": {
+        "content": "$1",
+        "example": "24"
+      }
+    }
+  },
+  "modelPreparing": {
+    "message": "Preparing…",
+    "description": "Model button while the model loads"
+  },
+  "modelTurnOn": {
+    "message": "Turn on $TOOL$",
+    "description": "Model button when the loaded tool can be switched on",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "modelReady": {
+    "message": "$TOOL$ ready",
+    "description": "Model button when the tool is loaded",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "modelLoad": {
+    "message": "Load $TOOL$",
+    "description": "Model button when the model is downloaded",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "modelDownload": {
+    "message": "Download $TOOL$",
+    "description": "Model button when the model is not downloaded yet",
+    "placeholders": {
+      "tool": {
+        "content": "$1",
+        "example": "Voice Clean"
+      }
+    }
+  },
+  "errorNotInvoked": {
+    "message": "Click the HarmoChrono toolbar icon on the tab you want to capture, then try again.",
+    "description": "Error when Chrome needs the toolbar icon to be clicked first"
+  },
+  "errorCapture": {
+    "message": "Could not capture active tab.",
+    "description": "Error when capturing the tab fails"
+  },
+  "errorStopCapture": {
+    "message": "Could not stop capture.",
+    "description": "Error when stopping the capture fails"
+  },
+  "compareHold": {
+    "message": "Hold to hear original",
+    "description": "Button held to hear the unprocessed audio"
+  },
+  "comparePlaying": {
+    "message": "Playing original",
+    "description": "Button text while it is held"
+  },
+  "replayLast5s": {
+    "message": "Last 5s",
+    "description": "Label of the replay buttons for the last 5 seconds"
+  },
+  "processed": {
+    "message": "Processed",
+    "description": "Processed audio"
+  },
+  "original": {
+    "message": "Original",
+    "description": "Original, unprocessed audio"
+  },
+  "speakerSample": {
+    "message": "Speaker sample",
+    "description": "The voice sample used by Voice Lock"
+  },
+  "goLive": {
+    "message": "Go live",
+    "description": "Button that returns from replay to live audio"
+  },
+  "trustLine": {
+    "message": "Audio stays on this device",
+    "description": "Line under the panel"
   }
 }

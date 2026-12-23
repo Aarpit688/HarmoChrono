@@ -21,6 +21,7 @@ import {
 import { encodeWavPcm16, packPcm16Base64, unpackPcm16Base64 } from "../audio/wav_encoder.js";
 import { evaluateEnrollmentClip } from "../audio/enrollment_qa.js";
 import { getTsadDisplayLabel } from "../audio/tse_web.js";
+import { localizePage, t } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
 const HAS_CHROME_RUNTIME = typeof globalThis.chrome !== "undefined" && !!globalThis.chrome.runtime?.sendMessage;
@@ -147,7 +148,11 @@ let pendingModel = null;
 let sandboxBusy = false;
 let engineNotice = "";
 const labModel = $("lab-model");
-const toolNames = { voice_clean: "Voice Clean", music_sep: "Music Splitter", voice_lock: "Voice Lock" };
+const toolNames = {
+  voice_clean: t("toolVoiceClean", "Voice Clean"),
+  music_sep: t("toolMusicSplitter", "Music Splitter"),
+  voice_lock: t("toolVoiceLock", "Voice Lock"),
+};
 
 // Static cover art only. Activity in the live graph always comes from the worklet.
 for (let i = 0; i < 28; i++) {
@@ -420,11 +425,13 @@ function renderCacheBadges() {
     const size = (cachedMap.has(id) ? 0 : entry.approxSizeMb[currentState?.deviceInfo?.shaderF16 ? "fp16" : "fp32"]) +
       (needsEncoder ? CAMPP_SPEAKER_ENCODER.approxSizeMb : 0);
     const canEnable = !needsVoice(entry) && currentState?.capturing && (!currentState.enabled || currentState.failSafe);
-    badge.textContent = active ? "Loaded" : cached ? "On device" : "≈ " + Math.ceil(size) + " MB";
+    badge.textContent = active ? t("badgeLoaded", "Loaded") : cached ? t("badgeOnDevice", "On device")
+      : t("badgeDownloadSize", "≈ $1 MB", Math.ceil(size));
     badge.className = "badge" + (active || cached ? " ok" : "");
     const name = toolNames[entry.mode];
-    btn.textContent = pendingModel === id ? "Preparing…" : active ? (canEnable ? "Turn on " + name : name + " ready")
-      : cached ? "Load " + name : "Download " + name;
+    btn.textContent = pendingModel === id ? t("modelPreparing", "Preparing…")
+      : active ? (canEnable ? t("modelTurnOn", "Turn on $1", name) : t("modelReady", "$1 ready", name))
+      : cached ? t("modelLoad", "Load $1", name) : t("modelDownload", "Download $1", name);
     btn.disabled = busy || (active && !canEnable);
   }
   ui.tseModelBadge.textContent = currentState?.tse?.enrolled ? "Voice locked" : "16 kHz";
@@ -439,7 +446,7 @@ function renderCacheBadges() {
   ui.btnTseGrab.title = currentState?.capturing ? "Use the last three seconds" : "Capture a tab first";
   ui.btnPower.disabled = busy || !currentState?.capturing || !loaded || needsVoice(getModelEntry(loaded));
   if (currentState?.capturing && needsVoice(getModelEntry(loaded))) {
-    $("quick-tip").textContent = "Lock a voice sample or select Clean all to start.";
+    $("quick-tip").textContent = t("tipNeedsVoice", "Lock a voice sample or select Clean all to start.");
   }
   for (const btn of ui.modelList.querySelectorAll("button")) btn.disabled = busy;
 }
@@ -578,7 +585,7 @@ function renderState(st) {
   }
 
   // Hydrate persisted tabTitle, sliders, mode, and preset when Side Panel reopens!
-  ui.tabTitle.textContent = st.capturing ? st.tabTitle || "Current tab" : "Tab audio";
+  ui.tabTitle.textContent = st.capturing ? st.tabTitle || t("currentTab", "Current tab") : t("tabAudio", "Tab audio");
   ui.tabTitle.title = ui.tabTitle.textContent;
   if (!initialHydrated) {
     initialHydrated = true;
@@ -615,17 +622,23 @@ function renderState(st) {
   const isOn = st.capturing && st.enabled && !!st.modelLoaded && !st.failSafe;
   ui.consoleCard.classList.toggle("on", isOn);
   ui.btnPower.setAttribute("aria-checked", String(isOn));
-  ui.powerLabel.textContent = st.loadingModel ? "LOAD" : isOn ? "ON" : "OFF";
+  ui.powerLabel.textContent = st.loadingModel ? t("powerLoad", "LOAD") : isOn ? t("powerOn", "ON") : t("powerOff", "OFF");
 
   ui.btnCapture.classList.toggle("hidden", st.capturing);
   ui.btnStop.classList.toggle("hidden", !st.capturing);
-  const activeTool = toolNames[getModelEntry(st.modelLoaded?.id)?.mode] || "Audio";
-  ui.captureBadge.textContent = st.replaying ? "Replay · " + ({proc:"Processed",orig:"Original",enroll:"Speaker sample"})[st.replaying]
-    : !st.capturing ? "Ready to capture" : isOn ? "Live · " + activeTool : "Live · Original";
-  $("quick-tip").textContent = !st.capturing ? "Play audio in a tab, then capture it here."
-    : st.failSafe ? "Original audio restored. Check performance below."
-    : !st.modelLoaded ? "Load a model below to start processing."
-    : isOn ? "Switch off to hear the original tab." : "Switch on to use " + activeTool + ".";
+  const activeTool = toolNames[getModelEntry(st.modelLoaded?.id)?.mode] || t("toolAudio", "Audio");
+  const replaySources = {
+    proc: t("processed", "Processed"),
+    orig: t("original", "Original"),
+    enroll: t("speakerSample", "Speaker sample"),
+  };
+  ui.captureBadge.textContent = st.replaying ? t("badgeReplay", "Replay · $1", replaySources[st.replaying])
+    : !st.capturing ? t("badgeReady", "Ready to capture")
+    : isOn ? t("badgeLive", "Live · $1", activeTool) : t("badgeLiveOriginal", "Live · Original");
+  $("quick-tip").textContent = !st.capturing ? t("tipCapture", "Play audio in a tab, then capture it here.")
+    : st.failSafe ? t("tipFailSafe", "Original audio restored. Check performance below.")
+    : !st.modelLoaded ? t("tipLoadModel", "Load a model below to start processing.")
+    : isOn ? t("tipSwitchOff", "Switch off to hear the original tab.") : t("tipSwitchOn", "Switch on to use $1.", activeTool);
   ui.btnReplayOrig.setAttribute("aria-pressed", String(st.replaying === "orig"));
   ui.btnReplayProc.setAttribute("aria-pressed", String(st.replaying === "proc"));
   if (!isOn || st.replaying) releaseCompare();
@@ -1104,8 +1117,8 @@ ui.btnCapture.addEventListener("click", async () => {
   ui.btnCapture.disabled = false;
   if (!resp?.ok) {
     showAlert(resp?.error?.includes("has not been invoked")
-      ? "Click the HarmoChrono toolbar icon on the tab you want to capture, then try again."
-      : resp?.error || "Could not capture active tab.");
+      ? t("errorNotInvoked", "Click the HarmoChrono toolbar icon on the tab you want to capture, then try again.")
+      : resp?.error || t("errorCapture", "Could not capture active tab."));
     return;
   }
   if (resp.tabTitle) ui.tabTitle.textContent = resp.tabTitle;
@@ -1115,7 +1128,7 @@ ui.btnCapture.addEventListener("click", async () => {
 ui.btnStop.addEventListener("click", async () => {
   releaseCompare();
   const resp = await bgRpc({ type: "stop_capture" });
-  showAlert(resp?.ok ? "" : resp?.error || "Could not stop capture.");
+  showAlert(resp?.ok ? "" : resp?.error || t("errorStopCapture", "Could not stop capture."));
   if (resp?.state) renderState(resp.state);
 });
 
@@ -1531,7 +1544,7 @@ ui.sandboxExportBtns.addEventListener("click", (e) => {
 // --- Hold to Compare (mouse + touch + Spacebar) ---
 function setCompare(holding) {
   ui.btnCompare.classList.toggle("holding", holding);
-  ui.btnCompare.textContent = holding ? "Playing original" : "Hold to hear original";
+  ui.btnCompare.textContent = holding ? t("comparePlaying", "Playing original") : t("compareHold", "Hold to hear original");
   offscreenRpc({ type: "set_params", compareOriginal: holding });
 }
 
@@ -1723,6 +1736,7 @@ if (HAS_CHROME_RUNTIME && chrome.runtime.onMessage) {
 }
 
 // Initialize Side Panel
+localizePage();
 (async () => {
   populateSePresets();
   setModeTab("voice_clean");

@@ -83,8 +83,12 @@ Reopen Studio, load the same model and run **Settings → Device → Benchmark**
 The packaging command uses `zip` and Python 3. The full browser suite also requires Chrome and local test weights under `.bench_models/`. `npm test` needs neither.
 
 ```bash
-npm test                 # Local file segments, stream reset and worklet timing in Node.js
+npm test                 # Local file segments, stream reset, worklet timing and side panel text in Node.js
 npm run test:e2e         # Automated real Chrome 144 E2E test (DSP + QA + IDB + Voice Clean + Stereo Sep + Side Panel UI)
 npm run test:extension   # Loads the unpacked extension and processes a long file. Downloads one model
 npm run pack:cws         # Build & policy-verify Chrome Web Store ZIP (dist/harmochrono-studio-v1.2.0.zip)
 ```
+
+## Translating the side panel
+
+Side panel text lives in `_locales/<language>/messages.json` and is filled in through `chrome.i18n` when the panel opens. In `sidepanel.html`, an element marked `data-i18n="key"` (or `data-i18n-title`, `data-i18n-aria-label`) takes its text from that message. In `sidepanel.js`, `t("key", "English fallback", ...values)` does the same, with `$1`, `$2` for the values. The English in the markup and in `t()` is the fallback for plain web pages, where `chrome.i18n` does not exist, and `npm test` checks that it matches `_locales/en/messages.json`. Messages missing from a language fall back to English. The header, the capture console, the tool tabs, the Clean tab and the replay controls are translated so far.
